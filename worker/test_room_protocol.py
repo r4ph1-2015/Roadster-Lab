@@ -1,6 +1,6 @@
 import unittest
 
-from room_protocol import clean_chat, clean_impact, clean_pose, valid_room, valid_username
+from room_protocol import clean_chat, clean_pose, valid_room, valid_username, vehicle_collision_impulses
 
 
 class RoomProtocolTests(unittest.TestCase):
@@ -22,11 +22,29 @@ class RoomProtocolTests(unittest.TestCase):
         self.assertIsNone(clean_chat("   \t"))
         self.assertIsNone(clean_chat("x" * 241))
 
-    def test_impact_payload_is_bounded(self):
-        self.assertEqual(clean_impact({"target_id": "a" * 32, "delta_velocity": [1, 2, 3]}), ("a" * 32, [1.0, 2.0, 3.0]))
-        self.assertIsNone(clean_impact({"target_id": "not-an-id", "delta_velocity": [1, 2, 3]}))
-        self.assertIsNone(clean_impact({"target_id": "a" * 32, "delta_velocity": [81, 0, 0]}))
-        self.assertIsNone(clean_impact({"target_id": "a" * 32, "delta_velocity": [10**1000, 0, 0]}))
+    def test_head_on_collision_applies_equal_opposite_impulses(self):
+        result = vehicle_collision_impulses([0, 0, 0], [20, 0, 0], [5, 0, 0], [-20, 0, 0])
+
+        self.assertIsNotNone(result)
+        impulse_a, impulse_b, impact_speed = result
+        self.assertEqual(impulse_a, [-25.0, 0.0, 0.0])
+        self.assertEqual(impulse_b, [25.0, 0.0, 0.0])
+        self.assertEqual(impact_speed, 40)
+
+    def test_swept_collision_catches_high_speed_tunneling(self):
+        result = vehicle_collision_impulses([0, 0, 0], [80, 0, 0], [10, 0, 0], [-80, 0, 0])
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result[2], 160)
+        self.assertLess(result[0][0], 0)
+        self.assertGreater(result[1][0], 0)
+
+    def test_near_miss_and_receding_vehicles_do_not_collide(self):
+        near_miss = vehicle_collision_impulses([0, 0, 0], [20, 0, 0], [5, 3, 0], [-20, 0, 0])
+        receding = vehicle_collision_impulses([0, 0, 0], [-5, 0, 0], [5, 0, 0], [5, 0, 0])
+
+        self.assertIsNone(near_miss)
+        self.assertIsNone(receding)
 
 
 if __name__ == "__main__":

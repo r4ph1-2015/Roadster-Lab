@@ -1358,7 +1358,7 @@ function setRemotePlayer(data) {
         label.scale.set(3.2, .8, 1);
         root.add(label);
         scene.add(root);
-        remote = { root, label, position: createVector(), quaternion: new THREE_NS.Quaternion(), velocity: createVector(), lastPoseAt: 0, hasPose: false, lastImpactAt: 0, username: data.username || 'Driver', color: data.color || '#e85d4a' };
+        remote = { root, label, position: createVector(), quaternion: new THREE_NS.Quaternion(), username: data.username || 'Driver', color: data.color || '#e85d4a' };
         remotePlayers.set(data.id, remote);
         updatePlayerCount();
         renderNavigatorPlayers();
@@ -1366,17 +1366,8 @@ function setRemotePlayer(data) {
     remote.username = data.username || remote.username;
     remote.color = data.color || remote.color;
     if (!Array.isArray(data.position) || data.position.length !== 3 || !Array.isArray(data.quaternion) || data.quaternion.length !== 4) return;
-    const now = performance.now();
-    if (remote.hasPose) {
-        const poseDt = clamp((now - remote.lastPoseAt) / 1000, .03, .25);
-        remote.velocity.subVectors(createVector(...data.position), remote.position).divideScalar(poseDt).clampLength(0, 90);
-    } else {
-        remote.root.position.fromArray(data.position);
-        remote.hasPose = true;
-    }
     remote.position.fromArray(data.position);
     remote.quaternion.fromArray(data.quaternion).normalize();
-    remote.lastPoseAt = now;
 }
 function clearRemotePlayers() {
     for (const id of remotePlayers.keys()) removeRemotePlayer(id);
@@ -1400,41 +1391,16 @@ function updateMultiplayer(dt) {
         quaternion: vehicleState.q.toArray()
     }));
 }
-function sendPlayerImpact(id, deltaVelocity) {
-    const socket = multiplayer.socket;
-    if (!multiplayer.connected || !socket || socket.readyState !== WebSocket.OPEN) return;
-    socket.send(JSON.stringify({ type: 'impact', target_id: id, delta_velocity: deltaVelocity.toArray() }));
-}
 function applyVehicleImpact(deltaVelocity, impactSpeed, point) {
     const state = vehicleState;
+    const localImpulse = deltaVelocity.clone().applyQuaternion(state.q.clone().invert());
     state.v.add(deltaVelocity);
-    state.w.x += deltaVelocity.z * .035;
-    state.w.z -= deltaVelocity.x * .035;
+    state.w.add(createVector(-localImpulse.z * .04, clamp(localImpulse.x * .12, -3, 3), localImpulse.x * .035).applyQuaternion(state.q));
+    state.bodyPitchVelocity = clamp(state.bodyPitchVelocity - localImpulse.z * .025, -2.5, 2.5);
+    state.bodyRollVelocity = clamp(state.bodyRollVelocity + localImpulse.x * .035, -2.5, 2.5);
     state.damage = Math.min(100, state.damage + clamp((impactSpeed - 2) * 1.15, 2, 35));
     state.shake = Math.max(state.shake, Math.min(.9, impactSpeed / 30));
     if (point) crashFx(impactSpeed, point);
-}
-function resolvePlayerCollisions() {
-    if (!multiplayer.connected || !multiplayer.playerId) return;
-    const state = vehicleState;
-    const now = performance.now();
-    for (const [id, remote] of remotePlayers) {
-        if (multiplayer.playerId.localeCompare(id) > 0 || now - remote.lastPoseAt > 1000 || now - remote.lastImpactAt < 700) continue;
-        const offset = state.p.clone().sub(remote.root.position);
-        const vertical = Math.abs(offset.y);
-        offset.y = 0;
-        const distance = offset.length();
-        if (distance > 2.65 || vertical > 1.65) continue;
-        const normal = distance > .001 ? offset.divideScalar(distance) : createVector(1, 0, 0);
-        const relativeSpeed = state.v.clone().sub(remote.velocity).dot(normal);
-        if (relativeSpeed >= -2) continue;
-        const impactSpeed = -relativeSpeed;
-        const localDelta = normal.multiplyScalar(Math.min(55, impactSpeed * .58));
-        state.p.addScaledVector(normal, Math.max(0, 2.65 - distance) * .55);
-        applyVehicleImpact(localDelta, impactSpeed, state.p);
-        sendPlayerImpact(id, localDelta.clone().negate());
-        remote.lastImpactAt = now;
-    }
 }
 function startDriving() {
     gameRunning = true;
@@ -1510,9 +1476,10 @@ function connectMultiplayer() {
             addChatMessage({ text: (message.player?.username || 'A driver') + ' joined the room.' }, true);
         }
         if (message.type === 'player_pose') setRemotePlayer(message.player);
-        if (message.type === 'player_impact' && message.target_id === multiplayer.playerId && Array.isArray(message.delta_velocity) && message.delta_velocity.length === 3) {
+        if (message.type === 'player_impact' && message.target_id === multiplayer.playerId && Array.isArray(message.delta_velocity) && message.delta_velocity.length === 3 && message.delta_velocity.every(Number.isFinite)) {
             const deltaVelocity = createVector(...message.delta_velocity);
-            if (deltaVelocity.length() <= 80) applyVehicleImpact(deltaVelocity, deltaVelocity.length() / .58, vehicleState.p);
+            const impactSpeed = Number.isFinite(message.impact_speed) ? message.impact_speed : deltaVelocity.length() / .625;
+            if (deltaVelocity.length() <= 45.1 && impactSpeed >= 0 && impactSpeed <= 180) applyVehicleImpact(deltaVelocity, impactSpeed, vehicleState.p);
         }
         if (message.type === 'player_left' && message.id) {
             const name = remotePlayers.get(message.id)?.username || 'A driver';
@@ -1760,6 +1727,10 @@ const vehicleState = {
     w: createVector(),
     fuel: 100,
     damage: 0,
+    bodyPitch: 0,
+    bodyRoll: 0,
+    bodyPitchVelocity: 0,
+    bodyRollVelocity: 0,
     tl: 0,
     steer: 0,
     g: createVector(0, 1, 0),
@@ -2216,6 +2187,10 @@ thrusters.push({
 function updatePhysics(h) {
     updateAutopilot(h);
     const { p, q, v, w } = vehicleState, qi = q.clone().invert(), fw = createVector(0, 0, 1).applyQuaternion(q), Fn = createVector(0, -9.81 * VEHICLE_MASS, 0), Tq = createVector(), spd = v.length(), thr = driveThrottle() + pilot.input.thr - (pilot.input.brake || 0), str = driveSteer() + pilot.input.str;
+    vehicleState.bodyPitchVelocity += (-vehicleState.bodyPitch * 42 - vehicleState.bodyPitchVelocity * 10) * h;
+    vehicleState.bodyRollVelocity += (-vehicleState.bodyRoll * 42 - vehicleState.bodyRollVelocity * 10) * h;
+    vehicleState.bodyPitch = clamp(vehicleState.bodyPitch + vehicleState.bodyPitchVelocity * h, -.22, .22);
+    vehicleState.bodyRoll = clamp(vehicleState.bodyRoll + vehicleState.bodyRollVelocity * h, -.22, .22);
     let nc = 0, ny = 1;
     const act = (r, f) => {
         Fn.add(f);
@@ -2537,6 +2512,7 @@ function respawn(i = G.cp, silent) {
     s.p.set(c.x, getSurfaceHeight(c.x, c.z) + .55 + (c.y || 0), c.z);
     s.v.set(0, 0, 0); s.w.set(0, 0, 0);
     s.damage = 0;
+    s.bodyPitch = s.bodyRoll = s.bodyPitchVelocity = s.bodyRollVelocity = 0;
     s.q.setFromAxisAngle(createVector(0, 1, 0), c.heading);
     s.fuel = 100; s.air = 0; s.tl = 0; s.ad = 0; s.steep = 1; s.steer = 0; s.jump = 0; s.drifting = false;
     s.g.set(0, 1, 0);
@@ -3611,6 +3587,8 @@ function renderFrame(dt) {
     updateSound(spd);
     rig.position.copy(p);
     rig.quaternion.copy(q);
+    car.rotation.x = vehicleState.bodyPitch;
+    car.rotation.z = vehicleState.bodyRoll;
     updateMultiplayer(dt);
     vehicleState.sp += v.dot(fw) * dt / .36;
     WV.forEach(([g, f]) => {
@@ -3885,7 +3863,6 @@ renderer.compileAsync(scene, camera).catch(() => {}).then(() => { loadScreen.com
             prevP.copy(vehicleState.p);
             prevQ.copy(vehicleState.q);
             updatePhysics(1 / 120);
-            resolvePlayerCollisions();
             simulationAccumulator -= 1 / 120;
         }
     }

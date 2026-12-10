@@ -4,7 +4,7 @@ from urllib.parse import parse_qs, urlsplit
 from js import Date, WebSocketPair
 from workers import DurableObject, Response, WorkerEntrypoint
 
-from room_protocol import MAX_PLAYERS_PER_ROOM, PALETTE, clean_chat, clean_impact, clean_pose, new_player_id, valid_room, valid_username
+from room_protocol import MAX_PLAYERS_PER_ROOM, PALETTE, clean_chat, clean_pose, new_player_id, valid_room, valid_username, vehicle_collision_impulses
 
 
 class Default(WorkerEntrypoint):
@@ -44,7 +44,10 @@ class GameRoom(DurableObject):
             return None
 
     def _players(self):
-        return [player for player in (self._player_for(ws) for ws in self.ctx.getWebSockets()) if player]
+        return [player for _, player in self._socket_players()]
+
+    def _socket_players(self):
+        return [(websocket, player) for websocket in self.ctx.getWebSockets() if (player := self._player_for(websocket))]
 
     @staticmethod
     def _public_player(player):
@@ -85,9 +88,10 @@ class GameRoom(DurableObject):
             "room": room,
             "position": [0.0, 0.0, -30.0],
             "quaternion": [0.0, 0.0, 0.0, 1.0],
+            "velocity": [0.0, 0.0, 0.0],
             "last_pose_at": 0,
             "last_chat_at": 0,
-            "last_impact_at": 0,
+            "collision_cooldowns": {},
         }
         server.serializeAttachment(json.dumps(player, separators=(",", ":")))
         self.ctx.acceptWebSocket(server)
@@ -115,26 +119,21 @@ class GameRoom(DurableObject):
             pose = clean_pose(data)
             if not pose or now - player["last_pose_at"] < 45:
                 return
+            previous_position = player["position"]
+            elapsed = (now - player["last_pose_at"]) / 1000 if player["last_pose_at"] else 0
+            if 0 < elapsed <= 0.5:
+                velocity = [(pose[0][axis] - previous_position[axis]) / elapsed for axis in range(3)]
+                speed = sum(value * value for value in velocity) ** 0.5
+                if speed > 90:
+                    velocity = [value * 90 / speed for value in velocity]
+            else:
+                velocity = [0.0, 0.0, 0.0]
             player["position"], player["quaternion"] = pose
+            player["velocity"] = velocity
             player["last_pose_at"] = now
             websocket.serializeAttachment(json.dumps(player, separators=(",", ":")))
             self._broadcast({"type": "player_pose", "player": self._public_player(player)}, exclude_id=player["id"])
-            return
-        if data.get("type") == "impact":
-            impact = clean_impact(data)
-            if not impact or now - player["last_impact_at"] < 100:
-                return
-            target_id, delta_velocity = impact
-            if not any(other["id"] == target_id for other in self._players()):
-                return
-            player["last_impact_at"] = now
-            websocket.serializeAttachment(json.dumps(player, separators=(",", ":")))
-            self._broadcast({
-                "type": "player_impact",
-                "source_id": player["id"],
-                "target_id": target_id,
-                "delta_velocity": delta_velocity,
-            }, exclude_id=player["id"])
+            self._resolve_vehicle_collisions(now)
             return
         if data.get("type") == "chat":
             text = clean_chat(data.get("text"))
@@ -143,6 +142,49 @@ class GameRoom(DurableObject):
             player["last_chat_at"] = now
             websocket.serializeAttachment(json.dumps(player, separators=(",", ":")))
             self._broadcast({"type": "chat", "message": {"id": player["id"], "username": player["username"], "text": text}})
+
+    def _resolve_vehicle_collisions(self, now):
+        players = self._socket_players()
+        for index, (socket_a, player_a) in enumerate(players):
+            if not player_a["last_pose_at"] or now - player_a["last_pose_at"] > 250:
+                continue
+            for socket_b, player_b in players[index + 1:]:
+                if not player_b["last_pose_at"] or now - player_b["last_pose_at"] > 250:
+                    continue
+                cooldown_a = player_a.setdefault("collision_cooldowns", {})
+                cooldown_b = player_b.setdefault("collision_cooldowns", {})
+                if now < max(cooldown_a.get(player_b["id"], 0), cooldown_b.get(player_a["id"], 0)):
+                    continue
+                impulses = vehicle_collision_impulses(
+                    player_a["position"], player_a["velocity"],
+                    player_b["position"], player_b["velocity"],
+                )
+                if not impulses:
+                    continue
+                impulse_a, impulse_b, impact_speed = impulses
+                cooldown_until = now + 650
+                cooldown_a[player_b["id"]] = cooldown_until
+                cooldown_b[player_a["id"]] = cooldown_until
+                socket_a.serializeAttachment(json.dumps(player_a, separators=(",", ":")))
+                socket_b.serializeAttachment(json.dumps(player_b, separators=(",", ":")))
+                try:
+                    socket_a.send(json.dumps({
+                        "type": "player_impact",
+                        "source_id": player_b["id"],
+                        "target_id": player_a["id"],
+                        "delta_velocity": impulse_a,
+                        "impact_speed": impact_speed,
+                    }, separators=(",", ":")))
+                    socket_b.send(json.dumps({
+                        "type": "player_impact",
+                        "source_id": player_a["id"],
+                        "target_id": player_b["id"],
+                        "delta_velocity": impulse_b,
+                        "impact_speed": impact_speed,
+                    }, separators=(",", ":")))
+                except Exception:
+                    socket_a.close(1011, "Impact delivery failed")
+                    socket_b.close(1011, "Impact delivery failed")
 
     async def webSocketClose(self, websocket, code, reason, was_clean):
         player = self._player_for(websocket)

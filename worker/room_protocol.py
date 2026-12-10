@@ -53,15 +53,48 @@ def clean_pose(data):
     return [float(value) for value in position], [value / length for value in quaternion]
 
 
-def clean_impact(data):
-    if not isinstance(data, dict):
+def vehicle_collision_impulses(position_a, velocity_a, position_b, velocity_b, radius=3.15, horizon=0.12):
+    relative_x = position_a[0] - position_b[0]
+    relative_z = position_a[2] - position_b[2]
+    velocity_x = velocity_a[0] - velocity_b[0]
+    velocity_z = velocity_a[2] - velocity_b[2]
+    distance_squared = relative_x * relative_x + relative_z * relative_z
+    radius_squared = radius * radius
+    time_to_contact = 0.0
+
+    if distance_squared > radius_squared:
+        speed_squared = velocity_x * velocity_x + velocity_z * velocity_z
+        approach = relative_x * velocity_x + relative_z * velocity_z
+        if speed_squared < 1e-8 or approach >= 0:
+            return None
+        discriminant = approach * approach - speed_squared * (distance_squared - radius_squared)
+        if discriminant < 0:
+            return None
+        time_to_contact = (-approach - math.sqrt(discriminant)) / speed_squared
+        if time_to_contact < 0 or time_to_contact > horizon:
+            return None
+
+    contact_x = relative_x + velocity_x * time_to_contact
+    contact_z = relative_z + velocity_z * time_to_contact
+    contact_distance = math.hypot(contact_x, contact_z)
+    if contact_distance < 1e-5:
+        relative_speed = math.hypot(velocity_x, velocity_z)
+        if relative_speed < 1e-5:
+            return None
+        normal_x = -velocity_x / relative_speed
+        normal_z = -velocity_z / relative_speed
+    else:
+        normal_x = contact_x / contact_distance
+        normal_z = contact_z / contact_distance
+
+    vertical_gap = position_a[1] - position_b[1] + (velocity_a[1] - velocity_b[1]) * time_to_contact
+    if abs(vertical_gap) > 2.4:
         return None
-    target_id = data.get("target_id")
-    delta_velocity = data.get("delta_velocity")
-    if not isinstance(target_id, str) or not re.fullmatch(r"[a-f0-9]{32}", target_id):
+    closing_speed = -(velocity_x * normal_x + velocity_z * normal_z)
+    if closing_speed < 2.5:
         return None
-    if not isinstance(delta_velocity, list) or len(delta_velocity) != 3:
-        return None
-    if any(not isinstance(value, (int, float)) or isinstance(value, bool) or abs(value) > 80 or not math.isfinite(value) for value in delta_velocity):
-        return None
-    return target_id, [float(value) for value in delta_velocity]
+
+    delta_speed = min(45.0, closing_speed * 0.625)
+    impulse_a = [normal_x * delta_speed, 0.0, normal_z * delta_speed]
+    impulse_b = [-impulse_a[0], 0.0, -impulse_a[2]]
+    return impulse_a, impulse_b, closing_speed
