@@ -20,6 +20,7 @@ The project is now a single open-world night-time test facility instead of five 
 - **Objectives and scoring:** light-gate checkpoints, collectible data orbs, hoops, boost pads, smashable crates and barrels, and a combo multiplier for flips, spins and adhesion runs.
 - **Feedback:** thruster plume and landing dust particles (7,200-particle pool), a minimap, and telemetry for speed, fuel, G-force, altitude, airtime and jump distance.
 - **Desktop and mobile:** keyboard and mouse orbit camera, a virtual joystick with touch thruster buttons, and a responsive HUD.
+- **Co-driving tools:** room chat with unread counts, a minimap that shows other drivers, and a navigator for teleporting to a player or test zone.
 - **Generated audio:** engine, thruster, tire-slip and landing sounds are synthesized with the Web Audio API. No audio files are needed.
 
 ## Technology
@@ -120,6 +121,7 @@ The next version should extract vehicle physics and world collision data into a 
 | `T` | Return to the start |
 | `V` | Show/hide the developer bloom panel |
 | `H` | Hide/show the controls guide |
+| `N` | Open/close the player and test-zone navigator |
 | `Esc` | Open/close the menu |
 | `Enter` | Open room chat; send message while chat is open |
 

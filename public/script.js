@@ -1241,34 +1241,57 @@ const remotePlayers = new Map();
 const pendingRemotePlayers = new Map();
 const knownRemotePlayers = new Set();
 const MULTIPLAYER_SERVER = 'https://roadstersim.pixelated.website';
-const multiplayer = { socket: null, connected: false, room: '', playerId: '', lastPoseSent: 0 };
+const multiplayer = { socket: null, connected: false, room: '', playerId: '', lastPoseSent: 0, selectedPlayerId: '' };
 const chatPanel = getElement('chat-panel');
 const chatMessages = getElement('chat-messages');
 const chatInput = getElement('chat-input');
+let chatUnreadCount = 0;
 function clearChat() {
     chatMessages.replaceChildren();
     chatInput.value = '';
     chatPanel.hidden = true;
+    chatUnreadCount = 0;
+    updateChatToggle();
 }
 function setChatOpen(open) {
     if (!open) {
         chatPanel.hidden = true;
+        updateChatToggle();
         return;
     }
     if (!multiplayer.connected) return;
     chatPanel.hidden = false;
+    chatUnreadCount = 0;
+    updateChatToggle();
     requestAnimationFrame(() => chatInput.focus());
 }
-function addChatMessage(message) {
+function updateChatToggle() {
+    const unread = getElement('chat-unread');
+    unread.textContent = String(chatUnreadCount);
+    unread.hidden = chatUnreadCount === 0;
+    getElement('chat-toggle').setAttribute('aria-expanded', String(!chatPanel.hidden));
+}
+function addChatMessage(message, system = false) {
     if (!message || typeof message.text !== 'string') return;
     const line = document.createElement('div');
-    const name = document.createElement('b');
-    name.textContent = String(message.username || 'Driver').slice(0, 20) + ':';
-    line.className = 'chat-message';
-    line.append(name, document.createTextNode(' ' + message.text));
+    line.className = system ? 'chat-message system' : 'chat-message';
+    if (system) {
+        line.textContent = message.text;
+    } else {
+        const time = document.createElement('time');
+        time.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const name = document.createElement('b');
+        name.textContent = String(message.username || 'Driver').slice(0, 20) + ':';
+        line.classList.toggle('own', message.id === multiplayer.playerId);
+        line.append(time, name, document.createTextNode(' ' + message.text));
+    }
     chatMessages.append(line);
     while (chatMessages.childElementCount > 40) chatMessages.firstElementChild.remove();
     chatMessages.scrollTop = chatMessages.scrollHeight;
+    if (!system && chatPanel.hidden) {
+        chatUnreadCount++;
+        updateChatToggle();
+    }
 }
 function sendChat() {
     const text = chatInput.value.trim();
@@ -1281,6 +1304,8 @@ getElement('chat-form').addEventListener('submit', event => {
     event.preventDefault();
     sendChat();
 });
+getElement('chat-toggle').addEventListener('click', () => setChatOpen(chatPanel.hidden));
+getElement('chat-close').addEventListener('click', () => setChatOpen(false));
 function setMultiplayerStatus(message, error = false) {
     const status = getElement('multiplayer-status');
     status.textContent = message;
@@ -1300,7 +1325,9 @@ function removeRemotePlayer(id) {
         remote.label.material.dispose();
         remotePlayers.delete(id);
     }
+    if (multiplayer.selectedPlayerId === id) multiplayer.selectedPlayerId = '';
     updatePlayerCount();
+    renderNavigatorPlayers();
 }
 function setRemotePlayer(data) {
     if (!data || !data.id || data.id === multiplayer.playerId) return;
@@ -1331,10 +1358,13 @@ function setRemotePlayer(data) {
         label.scale.set(3.2, .8, 1);
         root.add(label);
         scene.add(root);
-        remote = { root, label, position: createVector(), quaternion: new THREE_NS.Quaternion(), velocity: createVector(), lastPoseAt: 0, hasPose: false, lastImpactAt: 0 };
+        remote = { root, label, position: createVector(), quaternion: new THREE_NS.Quaternion(), velocity: createVector(), lastPoseAt: 0, hasPose: false, lastImpactAt: 0, username: data.username || 'Driver', color: data.color || '#e85d4a' };
         remotePlayers.set(data.id, remote);
         updatePlayerCount();
+        renderNavigatorPlayers();
     }
+    remote.username = data.username || remote.username;
+    remote.color = data.color || remote.color;
     if (!Array.isArray(data.position) || data.position.length !== 3 || !Array.isArray(data.quaternion) || data.quaternion.length !== 4) return;
     const now = performance.now();
     if (remote.hasPose) {
@@ -1462,6 +1492,7 @@ function connectMultiplayer() {
             joined = true;
             multiplayer.room = message.room;
             multiplayer.playerId = message.player_id;
+            multiplayer.selectedPlayerId = '';
             getElement('multiplayer-room-label').textContent = message.room;
             getElement('multiplayer-hud').hidden = false;
             getElement('multiplayer-room').value = message.room;
@@ -1469,17 +1500,25 @@ function connectMultiplayer() {
             (message.players || []).forEach(setRemotePlayer);
             updatePlayerCount();
             setMultiplayerStatus('Connected. Share room ' + message.room + ' with your friends.');
+            addChatMessage({ text: 'Connected to room ' + message.room + '.' }, true);
             button.disabled = false;
             startDriving();
             return;
         }
-        if (message.type === 'player_joined') setRemotePlayer(message.player);
+        if (message.type === 'player_joined') {
+            setRemotePlayer(message.player);
+            addChatMessage({ text: (message.player?.username || 'A driver') + ' joined the room.' }, true);
+        }
         if (message.type === 'player_pose') setRemotePlayer(message.player);
         if (message.type === 'player_impact' && message.target_id === multiplayer.playerId && Array.isArray(message.delta_velocity) && message.delta_velocity.length === 3) {
             const deltaVelocity = createVector(...message.delta_velocity);
             if (deltaVelocity.length() <= 80) applyVehicleImpact(deltaVelocity, deltaVelocity.length() / .58, vehicleState.p);
         }
-        if (message.type === 'player_left' && message.id) removeRemotePlayer(message.id);
+        if (message.type === 'player_left' && message.id) {
+            const name = remotePlayers.get(message.id)?.username || 'A driver';
+            removeRemotePlayer(message.id);
+            addChatMessage({ text: name + ' left the room.' }, true);
+        }
         if (message.type === 'chat') addChatMessage(message.message);
     });
     socket.addEventListener('error', () => {
@@ -1492,6 +1531,7 @@ function connectMultiplayer() {
         multiplayer.connected = false;
         clearRemotePlayers();
         clearChat();
+        setNavigatorOpen(false);
         getElement('multiplayer-hud').hidden = true;
         updatePlayerCount();
         button.disabled = false;
@@ -1516,6 +1556,7 @@ getElement('leave-multiplayer').addEventListener('click', () => {
     if (socket) socket.close(1000, 'Player left room');
     clearRemotePlayers();
     clearChat();
+    setNavigatorOpen(false);
     getElement('multiplayer-hud').hidden = true;
     gameRunning = false;
     for (const key in inputKeys) inputKeys[key] = 0;
@@ -2822,6 +2863,14 @@ function drawMinimap(p, heading) {
     c.strokeStyle = '#4fd8ff'; c.lineWidth = 1.5;
     hoops.forEach(q => { if (q.done) return; const [x, y] = W(q.h.x, q.h.z); if (x < -4 || y < -4 || x > size + 4 || y > size + 4) return; c.beginPath(); c.arc(x, y, 3, 0, 6.3); c.stroke(); });
     checkpoints.forEach((cp, i) => { const [x, y] = W(cp.x, cp.z); c.fillStyle = i === G.cp ? '#52ff8a' : '#fff'; c.beginPath(); c.moveTo(x, y - 4); c.lineTo(x + 3.5, y); c.lineTo(x, y + 4); c.lineTo(x - 3.5, y); c.closePath(); c.fill(); });
+    for (const [id, remote] of remotePlayers) {
+        const [x, y] = W(remote.root.position.x, remote.root.position.z);
+        if (x < -8 || y < -8 || x > size + 8 || y > size + 8) continue;
+        c.fillStyle = remote.color;
+        c.strokeStyle = id === multiplayer.selectedPlayerId ? '#ffffff' : 'rgba(0,0,0,.9)';
+        c.lineWidth = id === multiplayer.selectedPlayerId ? 2 : 1;
+        c.beginPath(); c.arc(x, y, id === multiplayer.selectedPlayerId ? 5 : 4, 0, Math.PI * 2); c.fill(); c.stroke();
+    }
     c.restore();
     c.save(); c.translate(size / 2, size / 2); c.rotate(heading);
     c.fillStyle = '#ffb02e'; c.strokeStyle = '#fff'; c.lineWidth = 1.5;
@@ -2829,6 +2878,101 @@ function drawMinimap(p, heading) {
     c.restore();
     c.strokeStyle = 'rgba(190,180,255,.45)'; c.lineWidth = 2; c.beginPath(); c.arc(size / 2, size / 2, size / 2 - 1, 0, 6.3); c.stroke();
 }
+const navigatorPanel = getElement('navigator-panel');
+const navigatorPlayer = getElement('navigator-player');
+const navigatorArea = getElement('navigator-area');
+const navigatorStatus = getElement('navigator-status');
+function setNavigatorOpen(open) {
+    navigatorPanel.hidden = !open;
+    getElement('navigator-toggle').setAttribute('aria-expanded', String(open));
+}
+function renderNavigatorPlayers() {
+    const selected = multiplayer.selectedPlayerId;
+    navigatorPlayer.replaceChildren();
+    if (!remotePlayers.size) {
+        const option = document.createElement('option');
+        option.value = '';
+        option.textContent = multiplayer.connected ? 'Waiting for other drivers' : 'Join a room first';
+        navigatorPlayer.append(option);
+        navigatorPlayer.disabled = true;
+        getElement('teleport-player').disabled = true;
+        multiplayer.selectedPlayerId = '';
+        return;
+    }
+    for (const [id, remote] of remotePlayers) {
+        const option = document.createElement('option');
+        option.value = id;
+        option.textContent = remote.username + ' · ' + Math.round(vehicleState.p.distanceTo(remote.root.position)) + ' m';
+        navigatorPlayer.append(option);
+    }
+    multiplayer.selectedPlayerId = remotePlayers.has(selected) ? selected : remotePlayers.keys().next().value;
+    navigatorPlayer.value = multiplayer.selectedPlayerId;
+    navigatorPlayer.disabled = false;
+    getElement('teleport-player').disabled = false;
+}
+function teleportToPlayer() {
+    const remote = remotePlayers.get(navigatorPlayer.value);
+    if (!remote) return;
+    multiplayer.selectedPlayerId = navigatorPlayer.value;
+    const offset = createVector(0, 0, -7).applyQuaternion(remote.root.quaternion);
+    vehicleState.p.copy(remote.root.position).add(offset);
+    vehicleState.q.copy(remote.root.quaternion);
+    vehicleState.v.set(0, 0, 0);
+    vehicleState.w.set(0, 0, 0);
+    prevP.copy(vehicleState.p);
+    prevQ.copy(vehicleState.q);
+    camOff = lookOff = camAnchorY = null;
+    lastCamP = null;
+    navigatorStatus.textContent = 'Teleported near ' + remote.username + '.';
+    showToast('TELEPORTED TO ' + remote.username.toUpperCase());
+}
+function teleportToArea() {
+    const area = zoneRects.find(zone => zone.name === navigatorArea.value);
+    if (!area) return;
+    const x = (area.x0 + area.x1) / 2;
+    const z = (area.z0 + area.z1) / 2;
+    vehicleState.p.set(x, getSurfaceHeight(x, z) + 2.4, z);
+    vehicleState.v.set(0, 0, 0);
+    vehicleState.w.set(0, 0, 0);
+    prevP.copy(vehicleState.p);
+    prevQ.copy(vehicleState.q);
+    camOff = lookOff = camAnchorY = null;
+    lastCamP = null;
+    navigatorStatus.textContent = 'Teleported to ' + area.name + '.';
+    showToast('TELEPORTED TO ' + area.name);
+}
+zoneRects.forEach(zone => {
+    const option = document.createElement('option');
+    option.value = zone.name;
+    option.textContent = zone.name;
+    navigatorArea.append(option);
+});
+renderNavigatorPlayers();
+getElement('navigator-toggle').addEventListener('click', () => setNavigatorOpen(navigatorPanel.hidden));
+getElement('navigator-close').addEventListener('click', () => setNavigatorOpen(false));
+navigatorPlayer.addEventListener('change', () => { multiplayer.selectedPlayerId = navigatorPlayer.value; });
+getElement('teleport-player').addEventListener('click', teleportToPlayer);
+getElement('teleport-area').addEventListener('click', teleportToArea);
+MM.c.addEventListener('click', event => {
+    if (!remotePlayers.size) return;
+    const bounds = MM.c.getBoundingClientRect();
+    const x = (event.clientX - bounds.left) / bounds.width * MM.c.width;
+    const y = (event.clientY - bounds.top) / bounds.height * MM.c.height;
+    const scale = MM.c.width / 380;
+    const worldX = vehicleState.p.x + (x - MM.c.width / 2) / scale;
+    const worldZ = vehicleState.p.z - (y - MM.c.height / 2) / scale;
+    let nearest = null, nearestDistance = 14;
+    for (const [id, remote] of remotePlayers) {
+        const distance = Math.hypot(remote.root.position.x - worldX, remote.root.position.z - worldZ) * scale;
+        if (distance < nearestDistance) { nearest = id; nearestDistance = distance; }
+    }
+    if (!nearest) return;
+    multiplayer.selectedPlayerId = nearest;
+    renderNavigatorPlayers();
+    navigatorPlayer.value = nearest;
+    navigatorStatus.textContent = 'Selected ' + remotePlayers.get(nearest).username + '. Use Go to teleport.';
+    setNavigatorOpen(true);
+});
 function updateHUD() {
     const sc = getElement('score-val'); if (!sc) return;
     sc.textContent = fmt(G.score);
@@ -2927,6 +3071,8 @@ addEventListener('keydown', e => {
     if (pilot.mode && KM[e.code]) selectPilot(0, false);
     if (e.code === 'KeyH')
         setDetailsOpen(detailsPanel.hidden);
+    if (e.code === 'KeyN')
+        setNavigatorOpen(navigatorPanel.hidden);
 });
 addEventListener('keyup', e => {
     if (KM[e.code])

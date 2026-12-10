@@ -1546,3 +1546,30 @@ button.on {
         top: calc(100px + env(safe-area-inset-top, 0px));
     }
 }
+
+/* ---- co-driving navigator and room chat ---- */
+#minimap { pointer-events: auto; cursor: crosshair; }
+#chat-toggle { display: inline-flex; align-items: center; gap: 5px; }
+#chat-unread { min-width: 16px; padding: 1px 4px; border-radius: 9px; background: #e85d4a; color: #fff; text-align: center; font-size: 9px; }
+#chat-unread[hidden] { display: none; }
+#navigator-toggle, #navigator-panel { position: fixed; z-index: 22; pointer-events: auto; }
+#navigator-toggle { left: 16px; top: calc(198px + env(safe-area-inset-top, 0px)); padding: 6px 9px; border-radius: 5px; background: rgba(5, 9, 15, .9); font-size: 10px; letter-spacing: .07em; }
+#navigator-panel { right: 18px; top: calc(176px + env(safe-area-inset-top, 0px)); display: grid; gap: 7px; width: min(280px, calc(100vw - 36px)); padding: 11px; border: 1px solid rgba(120, 200, 207, .35); border-radius: 7px; background: rgba(5, 9, 15, .94); box-shadow: 0 12px 40px rgba(0, 0, 0, .4); backdrop-filter: blur(12px); }
+#navigator-panel[hidden] { display: none; }
+.navigator-heading { display: flex; align-items: center; justify-content: space-between; color: #8be0d8; font-size: 10px; letter-spacing: .08em; }
+.navigator-heading button, #chat-close { padding: 2px 6px; border-radius: 4px; }
+#navigator-panel label { color: #aab8ca; font-size: 10px; }
+.navigator-action { display: flex; gap: 6px; }
+.navigator-action select { flex: 1; min-width: 0; padding: 7px; border: 1px solid rgba(177, 196, 224, .25); border-radius: 4px; background: #080d15; color: #f2f5fa; font: inherit; }
+.navigator-action button { padding: 6px 10px; border-radius: 4px; }
+.navigator-action button:disabled, .navigator-action select:disabled { opacity: .5; cursor: not-allowed; }
+#navigator-status { margin: 0; color: #8494a9; font-size: 10px; line-height: 1.4; }
+.chat-heading { align-items: center; }
+.chat-message time { margin-right: 6px; color: #718198; font-size: 9px; font-variant-numeric: tabular-nums; }
+.chat-message.own b { color: #ffd08a; }
+.chat-message.system { color: #91a0b2; font-size: 10px; font-style: italic; }
+@media (max-width: 760px), (pointer: coarse) {
+    #navigator-toggle { left: 8px; top: calc(176px + env(safe-area-inset-top, 0px)); }
+    #navigator-panel { left: 8px; right: auto; top: calc(214px + env(safe-area-inset-top, 0px)); width: min(280px, calc(100vw - 16px)); }
+    #chat-panel { left: auto; right: 8px; top: clamp(250px, 40svh, 340px); width: min(330px, calc(100vw - 16px)); }
+}

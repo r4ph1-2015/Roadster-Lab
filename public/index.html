@@ -476,10 +476,20 @@
    <span>ROOM <b id="multiplayer-room-label"></b></span>
    <span id="multiplayer-player-count">1 DRIVER</span>
    <button id="copy-room-code" title="Copy room code" type="button">Copy code</button>
-   <button id="leave-multiplayer" title="Leave multiplayer room" type="button">Leave</button>
+    <button aria-controls="chat-panel" aria-expanded="false" id="chat-toggle" type="button">Chat <b id="chat-unread" hidden>0</b></button>
+    <button id="leave-multiplayer" title="Leave multiplayer room" type="button">Leave</button>
   </aside>
+    <button aria-controls="navigator-panel" aria-expanded="false" id="navigator-toggle" type="button">NAV / TELEPORT</button>
+    <aside aria-label="Player and area navigator" hidden id="navigator-panel">
+    <div class="navigator-heading"><b>TEST FACILITY NAVIGATOR</b><button aria-label="Close navigator" id="navigator-close" type="button">×</button></div>
+    <label for="navigator-player">Room player</label>
+    <div class="navigator-action"><select disabled id="navigator-player"><option value="">No other drivers</option></select><button disabled id="teleport-player" type="button">Go</button></div>
+    <label for="navigator-area">Test area</label>
+    <div class="navigator-action"><select id="navigator-area"></select><button id="teleport-area" type="button">Go</button></div>
+    <p id="navigator-status" aria-live="polite">Select a room driver or facility zone.</p>
+    </aside>
   <aside aria-label="Room chat" id="chat-panel" hidden>
-   <div class="chat-heading"><b>ROOM CHAT</b><span>Enter to send · Esc to close</span></div>
+    <div class="chat-heading"><b>ROOM CHAT</b><button aria-label="Close chat" id="chat-close" type="button">×</button></div>
    <div aria-live="polite" aria-relevant="additions" id="chat-messages"></div>
    <form id="chat-form">
     <label class="sr-only" for="chat-input">Message room</label>
