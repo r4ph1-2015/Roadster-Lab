@@ -4,7 +4,7 @@ from urllib.parse import parse_qs, urlsplit
 from js import Date, WebSocketPair
 from workers import DurableObject, Response, WorkerEntrypoint
 
-from room_protocol import MAX_PLAYERS_PER_ROOM, PALETTE, clean_chat, clean_pose, new_player_id, valid_room, valid_username, vehicle_collision_impulses
+from room_protocol import MAX_PLAYERS_PER_ROOM, PALETTE, clean_chat, clean_pose, clean_velocity, new_player_id, valid_room, valid_username, vehicle_collision_impulses
 
 
 class Default(WorkerEntrypoint):
@@ -117,16 +117,18 @@ class GameRoom(DurableObject):
             return
         if data.get("type") == "pose":
             pose = clean_pose(data)
-            if not pose or now - player["last_pose_at"] < 45:
+            elapsed_ms = now - player["last_pose_at"]
+            if not pose or (player["last_pose_at"] and 0 <= elapsed_ms < 20):
                 return
             previous_position = player["position"]
             elapsed = (now - player["last_pose_at"]) / 1000 if player["last_pose_at"] else 0
-            if 0 < elapsed <= 0.5:
+            velocity = clean_velocity(data)
+            if velocity is None and 0 < elapsed <= 0.5:
                 velocity = [(pose[0][axis] - previous_position[axis]) / elapsed for axis in range(3)]
                 speed = sum(value * value for value in velocity) ** 0.5
                 if speed > 90:
                     velocity = [value * 90 / speed for value in velocity]
-            else:
+            elif velocity is None:
                 velocity = [0.0, 0.0, 0.0]
             player["position"], player["quaternion"] = pose
             player["velocity"] = velocity
@@ -156,8 +158,8 @@ class GameRoom(DurableObject):
                 if now < max(cooldown_a.get(player_b["id"], 0), cooldown_b.get(player_a["id"], 0)):
                     continue
                 impulses = vehicle_collision_impulses(
-                    player_a["position"], player_a["velocity"],
-                    player_b["position"], player_b["velocity"],
+                    self._position_at(player_a, now), player_a["velocity"],
+                    self._position_at(player_b, now), player_b["velocity"],
                 )
                 if not impulses:
                     continue
@@ -185,6 +187,11 @@ class GameRoom(DurableObject):
                 except Exception:
                     socket_a.close(1011, "Impact delivery failed")
                     socket_b.close(1011, "Impact delivery failed")
+
+    @staticmethod
+    def _position_at(player, timestamp):
+        elapsed = max(0.0, min(0.25, (timestamp - player["last_pose_at"]) / 1000))
+        return [player["position"][axis] + player["velocity"][axis] * elapsed for axis in range(3)]
 
     async def webSocketClose(self, websocket, code, reason, was_clean):
         player = self._player_for(websocket)

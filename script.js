@@ -1358,7 +1358,7 @@ function setRemotePlayer(data) {
         label.scale.set(3.2, .8, 1);
         root.add(label);
         scene.add(root);
-        remote = { root, label, position: createVector(), quaternion: new THREE_NS.Quaternion(), username: data.username || 'Driver', color: data.color || '#e85d4a' };
+        remote = { root, label, position: createVector(), quaternion: new THREE_NS.Quaternion(), velocity: createVector(), lastPoseAt: 0, hasPose: false, lastImpactAt: 0, username: data.username || 'Driver', color: data.color || '#e85d4a' };
         remotePlayers.set(data.id, remote);
         updatePlayerCount();
         renderNavigatorPlayers();
@@ -1366,8 +1366,18 @@ function setRemotePlayer(data) {
     remote.username = data.username || remote.username;
     remote.color = data.color || remote.color;
     if (!Array.isArray(data.position) || data.position.length !== 3 || !Array.isArray(data.quaternion) || data.quaternion.length !== 4) return;
-    remote.position.fromArray(data.position);
+    const now = performance.now();
+    const nextPosition = createVector(...data.position);
+    if (remote.hasPose) {
+        const poseDt = clamp((now - remote.lastPoseAt) / 1000, .03, .4);
+        remote.velocity.subVectors(nextPosition, remote.position).divideScalar(poseDt).clampLength(0, 150);
+    } else {
+        remote.root.position.copy(nextPosition);
+        remote.hasPose = true;
+    }
+    remote.position.copy(nextPosition);
     remote.quaternion.fromArray(data.quaternion).normalize();
+    remote.lastPoseAt = now;
 }
 function clearRemotePlayers() {
     for (const id of remotePlayers.keys()) removeRemotePlayer(id);
@@ -1388,7 +1398,8 @@ function updateMultiplayer(dt) {
     socket.send(JSON.stringify({
         type: 'pose',
         position: vehicleState.p.toArray(),
-        quaternion: vehicleState.q.toArray()
+        quaternion: vehicleState.q.toArray(),
+        velocity: vehicleState.v.toArray()
     }));
 }
 function applyVehicleImpact(deltaVelocity, impactSpeed, point) {
@@ -1400,7 +1411,51 @@ function applyVehicleImpact(deltaVelocity, impactSpeed, point) {
     state.bodyRollVelocity = clamp(state.bodyRollVelocity + localImpulse.x * .035, -2.5, 2.5);
     state.damage = Math.min(100, state.damage + clamp((impactSpeed - 2) * 1.15, 2, 35));
     state.shake = Math.max(state.shake, Math.min(.9, impactSpeed / 30));
+    if (impactSpeed > 5) {
+        playLandingImpact(Math.min(28, impactSpeed));
+        showToast('VEHICLE IMPACT · ' + Math.round(impactSpeed) + ' m/s');
+    }
     if (point) crashFx(impactSpeed, point);
+}
+function resolvePlayerCollisions() {
+    const state = vehicleState;
+    const now = performance.now();
+    const radius = 3.6, horizon = .3;
+    for (const remote of remotePlayers.values()) {
+        if (!remote.hasPose || now - remote.lastPoseAt > 500 || now - remote.lastImpactAt < 500) continue;
+        const relative = state.p.clone().sub(remote.position);
+        const vertical = Math.abs(relative.y);
+        if (vertical > 2.4) continue;
+        const relativeVelocity = state.v.clone().sub(remote.velocity);
+        const distanceSquared = relative.x * relative.x + relative.z * relative.z;
+        const radiusSquared = radius * radius;
+        const velocitySquared = relativeVelocity.x * relativeVelocity.x + relativeVelocity.z * relativeVelocity.z;
+        const approach = relative.x * relativeVelocity.x + relative.z * relativeVelocity.z;
+        let contactTime = 0;
+        if (distanceSquared > radiusSquared) {
+            if (velocitySquared < 1e-8 || approach >= 0) continue;
+            const discriminant = approach * approach - velocitySquared * (distanceSquared - radiusSquared);
+            if (discriminant < 0) continue;
+            contactTime = (-approach - Math.sqrt(discriminant)) / velocitySquared;
+            if (contactTime < 0 || contactTime > horizon) continue;
+        } else if (approach >= 0 && velocitySquared >= 1e-8) {
+            const discriminant = approach * approach - velocitySquared * (distanceSquared - radiusSquared);
+            if (discriminant < 0) continue;
+            contactTime = (-approach - Math.sqrt(discriminant)) / velocitySquared;
+            if (contactTime > 0 || contactTime < -horizon) continue;
+        }
+        const contactX = relative.x + relativeVelocity.x * contactTime;
+        const contactZ = relative.z + relativeVelocity.z * contactTime;
+        const contactDistance = Math.hypot(contactX, contactZ);
+        if (contactDistance < 1e-5 || velocitySquared < 1e-8) continue;
+        const normal = createVector(contactX / contactDistance, 0, contactZ / contactDistance);
+        const impactSpeed = -(relativeVelocity.x * normal.x + relativeVelocity.z * normal.z);
+        if (impactSpeed < 1) continue;
+        const deltaVelocity = normal.multiplyScalar(Math.min(55, impactSpeed * .8));
+        remote.lastImpactAt = now;
+        if (distanceSquared <= radiusSquared) state.p.addScaledVector(deltaVelocity.clone().normalize(), Math.max(0, radius - Math.sqrt(distanceSquared)) * .45);
+        applyVehicleImpact(deltaVelocity, impactSpeed, state.p);
+    }
 }
 function startDriving() {
     gameRunning = true;
@@ -1479,7 +1534,11 @@ function connectMultiplayer() {
         if (message.type === 'player_impact' && message.target_id === multiplayer.playerId && Array.isArray(message.delta_velocity) && message.delta_velocity.length === 3 && message.delta_velocity.every(Number.isFinite)) {
             const deltaVelocity = createVector(...message.delta_velocity);
             const impactSpeed = Number.isFinite(message.impact_speed) ? message.impact_speed : deltaVelocity.length() / .625;
-            if (deltaVelocity.length() <= 45.1 && impactSpeed >= 0 && impactSpeed <= 180) applyVehicleImpact(deltaVelocity, impactSpeed, vehicleState.p);
+            const remote = remotePlayers.get(message.source_id);
+            if (deltaVelocity.length() <= 55.1 && impactSpeed >= 0 && impactSpeed <= 180 && (!remote || performance.now() - remote.lastImpactAt >= 500)) {
+                if (remote) remote.lastImpactAt = performance.now();
+                applyVehicleImpact(deltaVelocity, impactSpeed, vehicleState.p);
+            }
         }
         if (message.type === 'player_left' && message.id) {
             const name = remotePlayers.get(message.id)?.username || 'A driver';
@@ -3863,6 +3922,7 @@ renderer.compileAsync(scene, camera).catch(() => {}).then(() => { loadScreen.com
             prevP.copy(vehicleState.p);
             prevQ.copy(vehicleState.q);
             updatePhysics(1 / 120);
+            resolvePlayerCollisions();
             simulationAccumulator -= 1 / 120;
         }
     }

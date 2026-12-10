@@ -53,7 +53,16 @@ def clean_pose(data):
     return [float(value) for value in position], [value / length for value in quaternion]
 
 
-def vehicle_collision_impulses(position_a, velocity_a, position_b, velocity_b, radius=3.15, horizon=0.12):
+def clean_velocity(data):
+    velocity = data.get("velocity") if isinstance(data, dict) else None
+    if not isinstance(velocity, list) or len(velocity) != 3:
+        return None
+    if any(not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) or abs(value) > 180 for value in velocity):
+        return None
+    return [float(value) for value in velocity]
+
+
+def vehicle_collision_impulses(position_a, velocity_a, position_b, velocity_b, radius=3.6, horizon=0.3):
     relative_x = position_a[0] - position_b[0]
     relative_z = position_a[2] - position_b[2]
     velocity_x = velocity_a[0] - velocity_b[0]
@@ -61,10 +70,10 @@ def vehicle_collision_impulses(position_a, velocity_a, position_b, velocity_b, r
     distance_squared = relative_x * relative_x + relative_z * relative_z
     radius_squared = radius * radius
     time_to_contact = 0.0
+    speed_squared = velocity_x * velocity_x + velocity_z * velocity_z
+    approach = relative_x * velocity_x + relative_z * velocity_z
 
     if distance_squared > radius_squared:
-        speed_squared = velocity_x * velocity_x + velocity_z * velocity_z
-        approach = relative_x * velocity_x + relative_z * velocity_z
         if speed_squared < 1e-8 or approach >= 0:
             return None
         discriminant = approach * approach - speed_squared * (distance_squared - radius_squared)
@@ -72,6 +81,13 @@ def vehicle_collision_impulses(position_a, velocity_a, position_b, velocity_b, r
             return None
         time_to_contact = (-approach - math.sqrt(discriminant)) / speed_squared
         if time_to_contact < 0 or time_to_contact > horizon:
+            return None
+    elif approach >= 0 and speed_squared >= 1e-8:
+        discriminant = approach * approach - speed_squared * (distance_squared - radius_squared)
+        if discriminant < 0:
+            return None
+        time_to_contact = (-approach - math.sqrt(discriminant)) / speed_squared
+        if time_to_contact > 0 or time_to_contact < -horizon:
             return None
 
     contact_x = relative_x + velocity_x * time_to_contact
@@ -91,10 +107,10 @@ def vehicle_collision_impulses(position_a, velocity_a, position_b, velocity_b, r
     if abs(vertical_gap) > 2.4:
         return None
     closing_speed = -(velocity_x * normal_x + velocity_z * normal_z)
-    if closing_speed < 2.5:
+    if closing_speed < 1.0:
         return None
 
-    delta_speed = min(45.0, closing_speed * 0.625)
+    delta_speed = min(55.0, closing_speed * 0.8)
     impulse_a = [normal_x * delta_speed, 0.0, normal_z * delta_speed]
     impulse_b = [-impulse_a[0], 0.0, -impulse_a[2]]
     return impulse_a, impulse_b, closing_speed
