@@ -92,7 +92,7 @@ The Cloudflare room supports up to eight players per room. Usernames are room-lo
 
 ## Multiplayer roadmap
 
-The current multiplayer foundation provides usernames, Cloudflare-hosted rooms, join/leave notifications, and remote Roadster rendering. Local vehicle physics and game objectives are still simulated independently in each browser; remote cars do not collide, and scores, pickups, checkpoints, and races are not yet authoritative or shared.
+The current multiplayer foundation provides usernames, Cloudflare-hosted rooms, join/leave notifications, remote Roadster rendering, and client-detected vehicle impacts. A detected collision knocks back both cars and adds handling damage until respawn. Impact impulses are relayed through the room, but each browser still simulates vehicle physics and game objectives independently; collisions, scores, pickups, checkpoints, and races are not server-authoritative or cheat-resistant. Latency, pose updates, or conflicting client state can therefore make impacts imperfect or inconsistent.
 
 The next version should extract vehicle physics and world collision data into a browser/server-compatible simulation module, then move simulation ticks and shared outcomes to the server. After that, add client prediction and reconciliation, shared race state, reconnect recovery, and latency/disconnect tests. Until server-authoritative simulation is implemented, treat this build as synchronized co-driving rather than competitive or cheat-resistant multiplayer.
 

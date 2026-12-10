@@ -1331,13 +1331,22 @@ function setRemotePlayer(data) {
         label.scale.set(3.2, .8, 1);
         root.add(label);
         scene.add(root);
-        remote = { root, label, position: createVector(), quaternion: new THREE_NS.Quaternion() };
+        remote = { root, label, position: createVector(), quaternion: new THREE_NS.Quaternion(), velocity: createVector(), lastPoseAt: 0, hasPose: false, lastImpactAt: 0 };
         remotePlayers.set(data.id, remote);
         updatePlayerCount();
     }
     if (!Array.isArray(data.position) || data.position.length !== 3 || !Array.isArray(data.quaternion) || data.quaternion.length !== 4) return;
+    const now = performance.now();
+    if (remote.hasPose) {
+        const poseDt = clamp((now - remote.lastPoseAt) / 1000, .03, .25);
+        remote.velocity.subVectors(createVector(...data.position), remote.position).divideScalar(poseDt).clampLength(0, 90);
+    } else {
+        remote.root.position.fromArray(data.position);
+        remote.hasPose = true;
+    }
     remote.position.fromArray(data.position);
     remote.quaternion.fromArray(data.quaternion).normalize();
+    remote.lastPoseAt = now;
 }
 function clearRemotePlayers() {
     for (const id of remotePlayers.keys()) removeRemotePlayer(id);
@@ -1360,6 +1369,42 @@ function updateMultiplayer(dt) {
         position: vehicleState.p.toArray(),
         quaternion: vehicleState.q.toArray()
     }));
+}
+function sendPlayerImpact(id, deltaVelocity) {
+    const socket = multiplayer.socket;
+    if (!multiplayer.connected || !socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: 'impact', target_id: id, delta_velocity: deltaVelocity.toArray() }));
+}
+function applyVehicleImpact(deltaVelocity, impactSpeed, point) {
+    const state = vehicleState;
+    state.v.add(deltaVelocity);
+    state.w.x += deltaVelocity.z * .035;
+    state.w.z -= deltaVelocity.x * .035;
+    state.damage = Math.min(100, state.damage + clamp((impactSpeed - 2) * 1.15, 2, 35));
+    state.shake = Math.max(state.shake, Math.min(.9, impactSpeed / 30));
+    if (point) crashFx(impactSpeed, point);
+}
+function resolvePlayerCollisions() {
+    if (!multiplayer.connected || !multiplayer.playerId) return;
+    const state = vehicleState;
+    const now = performance.now();
+    for (const [id, remote] of remotePlayers) {
+        if (multiplayer.playerId.localeCompare(id) > 0 || now - remote.lastPoseAt > 1000 || now - remote.lastImpactAt < 700) continue;
+        const offset = state.p.clone().sub(remote.root.position);
+        const vertical = Math.abs(offset.y);
+        offset.y = 0;
+        const distance = offset.length();
+        if (distance > 2.65 || vertical > 1.65) continue;
+        const normal = distance > .001 ? offset.divideScalar(distance) : createVector(1, 0, 0);
+        const relativeSpeed = state.v.clone().sub(remote.velocity).dot(normal);
+        if (relativeSpeed >= -2) continue;
+        const impactSpeed = -relativeSpeed;
+        const localDelta = normal.multiplyScalar(Math.min(55, impactSpeed * .58));
+        state.p.addScaledVector(normal, Math.max(0, 2.65 - distance) * .55);
+        applyVehicleImpact(localDelta, impactSpeed, state.p);
+        sendPlayerImpact(id, localDelta.clone().negate());
+        remote.lastImpactAt = now;
+    }
 }
 function startDriving() {
     gameRunning = true;
@@ -1430,6 +1475,10 @@ function connectMultiplayer() {
         }
         if (message.type === 'player_joined') setRemotePlayer(message.player);
         if (message.type === 'player_pose') setRemotePlayer(message.player);
+        if (message.type === 'player_impact' && message.target_id === multiplayer.playerId && Array.isArray(message.delta_velocity) && message.delta_velocity.length === 3) {
+            const deltaVelocity = createVector(...message.delta_velocity);
+            if (deltaVelocity.length() <= 80) applyVehicleImpact(deltaVelocity, deltaVelocity.length() / .58, vehicleState.p);
+        }
         if (message.type === 'player_left' && message.id) removeRemotePlayer(message.id);
         if (message.type === 'chat') addChatMessage(message.message);
     });
@@ -1669,6 +1718,7 @@ const vehicleState = {
     v: createVector(),
     w: createVector(),
     fuel: 100,
+    damage: 0,
     tl: 0,
     steer: 0,
     g: createVector(0, 1, 0),
@@ -2086,7 +2136,7 @@ function resolveSolids(p, v, q) {
         const vn = v.x * nx + v.z * nz;
         if (vn < 0) {
             v.x -= nx * vn * 1.25; v.z -= nz * vn * 1.25;
-            if (-vn > 3) { vehicleState.shake = Math.max(vehicleState.shake, Math.min(.8, -vn / 25)); crashFx(-vn, p); }
+            if (-vn > 3) { vehicleState.shake = Math.max(vehicleState.shake, Math.min(.8, -vn / 25)); applyVehicleImpact(createVector(nx, 0, nz).multiplyScalar(Math.min(12, -vn * .2)), -vn, p); }
         }
     }
 }
@@ -2154,7 +2204,7 @@ function updatePhysics(h) {
     // Keep this to ground driving; it should not alter wall riding or airborne control.
     const driftRequested = !!(inputKeys.S || wheelInput.brake > .02 || pilot.input.brake) && Math.abs(str) > 0 && spd > 7.5 && vehicleState.nc >= 3 && vehicleState.steep > 0.55;
     vehicleState.drifting = driftRequested;
-    const steerAuthority = (driftRequested ? 0.9 : 0.72) * tuning.steering;
+    const steerAuthority = (driftRequested ? 0.9 : 0.72) * tuning.steering * (1 - vehicleState.damage * .0045);
     const steerSpeedScale = driftRequested ? 32 : 26;
     vehicleState.steer += (str * steerAuthority / (1 + spd / steerSpeedScale) - vehicleState.steer) * Math.min(1, h * 12);
     const gripRequested = wallGripEnabled && (inputKeys.Shift || wheelInput.grip || (vehicleState.auto && vehicleState.steep < 0.9));
@@ -2182,13 +2232,13 @@ function updatePhysics(h) {
         let Fx = -vf * (vehicleState.ad > .3 && !thr ? 8000 : 60);
         // Stronger wheel-driven acceleration so W is useful without the rocket thruster.
         if (thr > 0 && !a[2])
-            Fx += 10000 * Math.max(0, 1 - spd / tuning.maxSpeed);
+            Fx += 10000 * Math.max(0, 1 - spd / tuning.maxSpeed) * (1 - vehicleState.damage * .0055);
         if (thr < 0)
             Fx -= vf > 2 ? 3500 : (a[2] ? 0 : Math.max(0, 3000 * (1 + vf / 12)));
         // Braking transfers load forward; reduced rear lateral grip lets the rear rotate naturally.
         if (driftRequested && !a[2])
             Fx -= Math.min(1200, Math.abs(vf) * 22);
-        const lateralGrip = driftRequested ? (a[2] ? 3600 : 1050) : 7500;
+        const lateralGrip = (driftRequested ? (a[2] ? 3600 : 1050) : 7500) * (1 - vehicleState.damage * .004);
         act(r, n.clone().multiplyScalar(N - vehicleState.ad * 14000 * Math.max(1, tuning.grip)).addScaledVector(f, clamp(Fx, -mx, mx)).addScaledVector(s, -clamp(vl * lateralGrip, -mx, mx)));
     });
     /* ad = suction fans pressing wheels to the surface */
@@ -2445,6 +2495,7 @@ function respawn(i = G.cp, silent) {
     const c = checkpoints[i] || checkpoints[0], s = vehicleState;
     s.p.set(c.x, getSurfaceHeight(c.x, c.z) + .55 + (c.y || 0), c.z);
     s.v.set(0, 0, 0); s.w.set(0, 0, 0);
+    s.damage = 0;
     s.q.setFromAxisAngle(createVector(0, 1, 0), c.heading);
     s.fuel = 100; s.air = 0; s.tl = 0; s.ad = 0; s.steep = 1; s.steer = 0; s.jump = 0; s.drifting = false;
     s.g.set(0, 1, 0);
@@ -2650,7 +2701,7 @@ function updateSmashables(dt) {
                 }
             }
         }
-        if (hits) { v.multiplyScalar(1 - Math.min(.12, slow)); noiseBurst(Math.min(.35, .08 + hits * .02), .2, 500 + Math.random() * 600); blip(120 + Math.random() * 60, .08, 'square', .06, .5); }
+        if (hits) { v.multiplyScalar(1 - Math.min(.3, slow + hits * .045)); applyVehicleImpact(createVector(), carSpd, p); noiseBurst(Math.min(.35, .08 + hits * .02), .2, 500 + Math.random() * 600); blip(120 + Math.random() * 60, .08, 'square', .06, .5); }
     }
     /* dynamics */
     for (let i = awakeList.length - 1; i >= 0; i--) {
@@ -3640,7 +3691,7 @@ function renderFrame(dt) {
     getElement('fuel-percent').textContent = '∞';
     const currentAltitude = Math.max(0, p.y - getSurfaceHeight(p.x, p.z) - .5);
     getElement('altitude-val').textContent = Math.round(currentAltitude).toLocaleString() + ' m';
-    getElement('assist-status').textContent = `STABILITY ${stabilityMode ? 'ON' : 'OFF'} · GRIP ${wallGripEnabled ? 'ON' : 'OFF'}`;
+    getElement('assist-status').textContent = `STABILITY ${stabilityMode ? 'ON' : 'OFF'} · GRIP ${wallGripEnabled ? 'ON' : 'OFF'} · DAMAGE ${Math.round(vehicleState.damage)}%`;
     getElement('pilot-status').textContent = 'PILOT: ' + PILOT_NAMES[pilot.mode];
     const cameraPercent = Math.round(cameraZoom.preferred * 100);
     const adaptiveSuffix = cameraZoom.adaptive > .03 ? ` · +${Math.round(cameraZoom.adaptive * 100)}% TRACK` : '';
@@ -3688,6 +3739,7 @@ renderer.compileAsync(scene, camera).catch(() => {}).then(() => { loadScreen.com
             prevP.copy(vehicleState.p);
             prevQ.copy(vehicleState.q);
             updatePhysics(1 / 120);
+            resolvePlayerCollisions();
             simulationAccumulator -= 1 / 120;
         }
     }

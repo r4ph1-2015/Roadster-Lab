@@ -51,3 +51,17 @@ def clean_pose(data):
     if not 0.5 <= length <= 1.5:
         return None
     return [float(value) for value in position], [value / length for value in quaternion]
+
+
+def clean_impact(data):
+    if not isinstance(data, dict):
+        return None
+    target_id = data.get("target_id")
+    delta_velocity = data.get("delta_velocity")
+    if not isinstance(target_id, str) or not re.fullmatch(r"[a-f0-9]{32}", target_id):
+        return None
+    if not isinstance(delta_velocity, list) or len(delta_velocity) != 3:
+        return None
+    if any(not isinstance(value, (int, float)) or isinstance(value, bool) or abs(value) > 80 or not math.isfinite(value) for value in delta_velocity):
+        return None
+    return target_id, [float(value) for value in delta_velocity]

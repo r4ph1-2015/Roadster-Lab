@@ -4,7 +4,7 @@ from urllib.parse import parse_qs, urlsplit
 from js import Date, WebSocketPair
 from workers import DurableObject, Response, WorkerEntrypoint
 
-from room_protocol import MAX_PLAYERS_PER_ROOM, PALETTE, clean_chat, clean_pose, new_player_id, valid_room, valid_username
+from room_protocol import MAX_PLAYERS_PER_ROOM, PALETTE, clean_chat, clean_impact, clean_pose, new_player_id, valid_room, valid_username
 
 
 class Default(WorkerEntrypoint):
@@ -87,6 +87,7 @@ class GameRoom(DurableObject):
             "quaternion": [0.0, 0.0, 0.0, 1.0],
             "last_pose_at": 0,
             "last_chat_at": 0,
+            "last_impact_at": 0,
         }
         server.serializeAttachment(json.dumps(player, separators=(",", ":")))
         self.ctx.acceptWebSocket(server)
@@ -118,6 +119,22 @@ class GameRoom(DurableObject):
             player["last_pose_at"] = now
             websocket.serializeAttachment(json.dumps(player, separators=(",", ":")))
             self._broadcast({"type": "player_pose", "player": self._public_player(player)}, exclude_id=player["id"])
+            return
+        if data.get("type") == "impact":
+            impact = clean_impact(data)
+            if not impact or now - player["last_impact_at"] < 100:
+                return
+            target_id, delta_velocity = impact
+            if not any(other["id"] == target_id for other in self._players()):
+                return
+            player["last_impact_at"] = now
+            websocket.serializeAttachment(json.dumps(player, separators=(",", ":")))
+            self._broadcast({
+                "type": "player_impact",
+                "source_id": player["id"],
+                "target_id": target_id,
+                "delta_velocity": delta_velocity,
+            }, exclude_id=player["id"])
             return
         if data.get("type") == "chat":
             text = clean_chat(data.get("text"))
