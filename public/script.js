@@ -3794,8 +3794,10 @@ renderer.domElement.addEventListener('pointerdown', e => {
     mouseLookPitch = 0;
     mouseLastX = e.clientX;
     mouseLastY = e.clientY;
-    if (renderer.domElement.setPointerCapture)
-        renderer.domElement.setPointerCapture(e.pointerId);
+    if (renderer.domElement.setPointerCapture && e.isTrusted) {
+        try { renderer.domElement.setPointerCapture(e.pointerId); }
+        catch { /* Synthetic events can have no active pointer to capture. */ }
+    }
     renderer.domElement.style.cursor = 'grabbing';
     e.preventDefault();
 });
