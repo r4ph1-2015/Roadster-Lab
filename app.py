@@ -57,6 +57,10 @@ def public_player(player):
         "color": player["color"],
         "position": player["position"],
         "quaternion": player["quaternion"],
+        "mode": player.get("mode", "car"),
+        "seat": player.get("seat", 0),
+        "vehicle_id": player.get("vehicle_id"),
+        "health": player.get("health", 100),
     }
 
 
@@ -115,6 +119,10 @@ def handle_join(data):
         "room": room_code,
         "position": [0.0, 0.0, -30.0],
         "quaternion": [0.0, 0.0, 0.0, 1.0],
+        "mode": "car",
+        "seat": 0,
+        "vehicle_id": None,
+        "health": 100.0,
         "last_pose": 0.0,
     }
     existing = [public_player(item) for item in room.values()]
@@ -164,6 +172,60 @@ def handle_disconnect(reason=None):
     player = players.get(sid)
     if player:
         remove_player(sid, player)
+
+
+@socketio.on("player_state")
+def handle_player_state(data):
+    player = players.get(request_sid())
+    if not isinstance(data, dict) or not player:
+        return
+    if data.get("mode") not in ("car", "foot", "passenger"):
+        return
+    seat = data.get("seat", -1)
+    if not isinstance(seat, int) or isinstance(seat, bool) or not -1 <= seat <= 3:
+        return
+    vehicle_id = data.get("vehicle_id")
+    if vehicle_id is not None and (not isinstance(vehicle_id, str) or len(vehicle_id) > 64):
+        return
+    health = data.get("health", player["health"])
+    if not isinstance(health, (int, float)) or isinstance(health, bool) or not 0 <= health <= 100:
+        return
+    player.update({"mode": data["mode"], "seat": seat, "vehicle_id": vehicle_id, "health": float(health)})
+    emit("player_state", {"player": public_player(player)}, to=player["room"])
+
+
+@socketio.on("player_shot")
+def handle_player_shot(data):
+    player = players.get(request_sid())
+    if not isinstance(data, dict) or not player:
+        return
+    origin = data.get("origin")
+    direction = data.get("direction")
+    if not isinstance(origin, list) or len(origin) != 3 or not isinstance(direction, list) or len(direction) != 3:
+        return
+    try:
+        origin = [float(value) for value in origin]
+        direction = [float(value) for value in direction]
+    except (TypeError, ValueError):
+        return
+    if not all(math.isfinite(value) for value in origin + direction):
+        return
+    length = math.sqrt(sum(value * value for value in direction))
+    if not 0.5 <= length <= 1.5:
+        return
+    direction = [value / length for value in direction]
+    emit("player_shot", {"shooter_id": player["id"], "origin": origin, "direction": direction}, to=player["room"])
+
+
+@socketio.on("chat")
+def handle_chat(data):
+    player = players.get(request_sid())
+    if not isinstance(data, dict) or not player:
+        return
+    text = str(data.get("text", "")).strip()
+    if not text or len(text) > 240:
+        return
+    emit("chat", {"message": {"id": player["id"], "username": player["username"], "text": " ".join(text.split())}}, to=player["room"])
 
 
 if __name__ == "__main__":

@@ -114,3 +114,57 @@ def vehicle_collision_impulses(position_a, velocity_a, position_b, velocity_b, r
     impulse_a = [normal_x * delta_speed, 0.0, normal_z * delta_speed]
     impulse_b = [-impulse_a[0], 0.0, -impulse_a[2]]
     return impulse_a, impulse_b, closing_speed
+
+
+def clean_player_state(data):
+    if not isinstance(data, dict):
+        return None
+    mode = data.get("mode")
+    if mode not in ("car", "foot", "passenger"):
+        return None
+    seat = data.get("seat", -1)
+    if not isinstance(seat, int) or isinstance(seat, bool) or not -1 <= seat <= 3:
+        return None
+    vehicle_id = data.get("vehicle_id")
+    if vehicle_id is not None and (not isinstance(vehicle_id, str) or len(vehicle_id) > 64):
+        return None
+    health = data.get("health", 100)
+    if not isinstance(health, (int, float)) or isinstance(health, bool) or not 0 <= health <= 100:
+        return None
+    return {"mode": mode, "seat": seat, "vehicle_id": vehicle_id, "health": float(health)}
+
+
+def clean_shot(data):
+    if not isinstance(data, dict):
+        return None
+    origin = data.get("origin")
+    direction = data.get("direction")
+    if not isinstance(origin, list) or len(origin) != 3:
+        return None
+    if not isinstance(direction, list) or len(direction) != 3:
+        return None
+    values = origin + direction
+    if any(not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) for value in values):
+        return None
+    if any(abs(value) > 5000 for value in origin):
+        return None
+    length = math.sqrt(sum(value * value for value in direction))
+    if length < .999 or length > 1.001:
+        direction = [value / length for value in direction]
+    return [float(value) for value in origin], [float(value) for value in direction]
+
+
+def ray_hit_distance(origin, direction, target, radius=1.15):
+    ox, oy, oz = origin
+    dx, dy, dz = direction
+    tx, ty, tz = target
+    rel_x, rel_y, rel_z = ox - tx, oy - ty, oz - tz
+    along = -(rel_x * dx + rel_y * dy + rel_z * dz)
+    closest = along if along > 0 else 0.0
+    cx = rel_x + dx * closest
+    cy = rel_y + dy * closest
+    cz = rel_z + dz * closest
+    perpendicular = math.sqrt(cx * cx + cy * cy + cz * cz)
+    if perpendicular <= radius:
+        return closest
+    return None

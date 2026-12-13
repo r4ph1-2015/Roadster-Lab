@@ -1242,6 +1242,115 @@ const pendingRemotePlayers = new Map();
 const knownRemotePlayers = new Set();
 const MULTIPLAYER_SERVER = 'https://roadstersim.pixelated.website';
 const multiplayer = { socket: null, connected: false, room: '', playerId: '', lastPoseSent: 0, selectedPlayerId: '' };
+const playerMode = { mode: 'car', seat: 0, vehicleId: null, health: 100 };
+const footState = { p: createVector(3, 0, -30), v: createVector(), yaw: 0, gunCooldown: 0, avatar: null, gun: null };
+let activeRideId = null;
+
+function makeHumanoid(color = '#e85d4a', armed = false) {
+    const root = new THREE_NS.Group();
+    const suit = new THREE_NS.MeshStandardMaterial({ color: new THREE_NS.Color(color), roughness: .55, metalness: .12 });
+    const skin = new THREE_NS.MeshStandardMaterial({ color: 0xd5aa82, roughness: .7 });
+    const torso = new THREE_NS.Mesh(new THREE_NS.CapsuleGeometry(.34, .75, 5, 10), suit); torso.position.y = 1.15; root.add(torso);
+    const head = new THREE_NS.Mesh(new THREE_NS.SphereGeometry(.28, 12, 8), skin); head.position.y = 1.95; root.add(head);
+    for (const x of [-.38, .38]) {
+        const leg = new THREE_NS.Mesh(new THREE_NS.CapsuleGeometry(.12, .55, 4, 8), suit); leg.position.set(x, .42, 0); root.add(leg);
+    }
+    if (armed) {
+        const gun = new THREE_NS.Group();
+        const metal = new THREE_NS.MeshStandardMaterial({ color: 0x26313b, roughness: .28, metalness: .9 });
+        const barrel = new THREE_NS.Mesh(new THREE_NS.BoxGeometry(.10, .10, .72), metal); barrel.position.set(.48, 1.22, -.18); gun.add(barrel);
+        const grip = new THREE_NS.Mesh(new THREE_NS.BoxGeometry(.10, .28, .12), metal); grip.position.set(.48, 1.02, -.02); gun.add(grip); root.add(gun); root.userData.gun = gun;
+    }
+    root.scale.setScalar(.82);
+    return root;
+}
+
+function ensureLocalFootAvatar() {
+    if (footState.avatar) return;
+    footState.avatar = makeHumanoid('#8ed1ff', true);
+    footState.avatar.visible = false;
+    scene.add(footState.avatar);
+}
+ensureLocalFootAvatar();
+
+function sendLocalPlayerState(extra = {}) {
+    if (!multiplayer.connected || !multiplayer.socket || multiplayer.socket.readyState !== WebSocket.OPEN) return;
+    multiplayer.socket.send(JSON.stringify({ type: 'state', mode: playerMode.mode, seat: playerMode.seat, vehicle_id: playerMode.vehicleId, health: playerMode.health, ...extra }));
+}
+
+function enterLocalCar() {
+    playerMode.mode = 'car'; playerMode.seat = 0; playerMode.vehicleId = multiplayer.playerId || 'local'; activeRideId = null;
+    footState.avatar.visible = false; rig.visible = true;
+    showToast('DRIVER · EXIT CAR WITH E'); sendLocalPlayerState();
+}
+
+function enterRemoteCar(remoteId) {
+    const remote = remotePlayers.get(remoteId); if (!remote) return;
+    playerMode.mode = 'passenger'; playerMode.seat = 1; playerMode.vehicleId = remoteId; activeRideId = remoteId;
+    footState.avatar.visible = false; rig.visible = false;
+    showToast('PASSENGER · EXIT WITH E'); sendLocalPlayerState();
+}
+
+function exitCurrentVehicle() {
+    if (playerMode.mode === 'foot') return;
+    if (playerMode.mode === 'car') {
+        const right = createVector(1, 0, 0).applyQuaternion(vehicleState.q);
+        footState.p.copy(vehicleState.p).addScaledVector(right, 2.8); footState.p.y = Math.max(getSurfaceHeight(footState.p.x, footState.p.z) + 1.05, footState.p.y);
+        rig.visible = true;
+    } else if (playerMode.mode === 'passenger' && activeRideId) {
+        const remote = remotePlayers.get(activeRideId);
+        if (remote) footState.p.copy(remote.root.position).add(createVector(2.8, 1.05, 0));
+        rig.visible = true; activeRideId = null;
+    }
+    footState.v.set(0, 0, 0);
+    playerMode.mode = 'foot'; playerMode.seat = -1; playerMode.vehicleId = null;
+    ensureLocalFootAvatar(); footState.avatar.position.copy(footState.p); footState.avatar.visible = true;
+    showToast('ON FOOT · LMB FIRE · R TO RESPAWN'); sendLocalPlayerState();
+}
+
+function tryEnterVehicle() {
+    if (playerMode.mode !== 'foot') { exitCurrentVehicle(); return; }
+    if (footState.p.distanceTo(vehicleState.p) < 5.5) { enterLocalCar(); return; }
+    let nearest = null, nearestDistance = 6;
+    for (const [id, remote] of remotePlayers) {
+        if (remote.mode !== 'car') continue;
+        const distance = footState.p.distanceTo(remote.root.position);
+        if (distance < nearestDistance) { nearestDistance = distance; nearest = id; }
+    }
+    if (nearest) enterRemoteCar(nearest); else showToast('MOVE CLOSER TO A VEHICLE · E');
+}
+
+function updateOnFoot(h) {
+    ensureLocalFootAvatar(); footState.gunCooldown = Math.max(0, footState.gunCooldown - h);
+    const forward = (inputKeys.W ? 1 : 0) - (inputKeys.S ? 1 : 0);
+    const strafe = (inputKeys.D ? 1 : 0) - (inputKeys.A ? 1 : 0);
+    const sprint = inputKeys.Shift ? 1.55 : 1;
+    if (Math.abs(forward) + Math.abs(strafe) > 0) {
+        const yaw = typeof cameraState !== 'undefined' ? cameraState.yaw : footState.yaw;
+        const fx = -Math.sin(yaw), fz = -Math.cos(yaw), rx = -fz, rz = fx;
+        footState.v.x = (fx * forward + rx * strafe) * 7.5 * sprint;
+        footState.v.z = (fz * forward + rz * strafe) * 7.5 * sprint;
+        footState.yaw = Math.atan2(footState.v.x, footState.v.z);
+    } else { footState.v.x *= Math.exp(-h * 10); footState.v.z *= Math.exp(-h * 10); }
+    footState.p.addScaledVector(footState.v, h);
+    footState.p.x = clamp(footState.p.x, -5000, 5000); footState.p.z = clamp(footState.p.z, -5000, 5000);
+    const ground = getSurfaceHeight(footState.p.x, footState.p.z) + 1.05;
+    footState.p.y = Math.max(ground, footState.p.y);
+    footState.avatar.position.copy(footState.p); footState.avatar.rotation.y = footState.yaw;
+}
+
+function shootLocalGun() {
+    if (playerMode.mode !== 'foot' || footState.gunCooldown > 0) return;
+    footState.gunCooldown = .18;
+    const origin = footState.p.clone().add(createVector(0, 1.45, 0));
+    const direction = camera.getWorldDirection(new THREE_NS.Vector3()).normalize();
+    if (multiplayer.connected && multiplayer.socket?.readyState === WebSocket.OPEN) multiplayer.socket.send(JSON.stringify({ type: 'shot', origin: origin.toArray(), direction: direction.toArray() }));
+    const end = origin.clone().addScaledVector(direction, 180);
+    const geometry = new THREE_NS.BufferGeometry().setFromPoints([origin, end]);
+    const tracer = new THREE_NS.Line(geometry, new THREE_NS.LineBasicMaterial({ color: 0xffd36a, transparent: true, opacity: .9 }));
+    scene.add(tracer); setTimeout(() => { scene.remove(tracer); geometry.dispose(); tracer.material.dispose(); }, 55);
+}
+
 const chatPanel = getElement('chat-panel');
 const chatMessages = getElement('chat-messages');
 const chatInput = getElement('chat-input');
@@ -1358,13 +1467,22 @@ function setRemotePlayer(data) {
         label.scale.set(3.2, .8, 1);
         root.add(label);
         scene.add(root);
-        remote = { root, label, position: createVector(), quaternion: new THREE_NS.Quaternion(), velocity: createVector(), lastPoseAt: 0, hasPose: false, lastImpactAt: 0, username: data.username || 'Driver', color: data.color || '#e85d4a' };
+        remote = { root, label, position: createVector(), quaternion: new THREE_NS.Quaternion(), velocity: createVector(), lastPoseAt: 0, hasPose: false, lastImpactAt: 0, username: data.username || 'Driver', color: data.color || '#e85d4a', mode: data.mode || 'car', seat: data.seat ?? 0, vehicle_id: data.vehicle_id || null, humanoid: null };
         remotePlayers.set(data.id, remote);
         updatePlayerCount();
         renderNavigatorPlayers();
     }
     remote.username = data.username || remote.username;
     remote.color = data.color || remote.color;
+    remote.mode = data.mode || remote.mode;
+    remote.seat = Number.isInteger(data.seat) ? data.seat : remote.seat;
+    remote.vehicle_id = data.vehicle_id || null;
+    if (!remote.humanoid) {
+        remote.humanoid = makeHumanoid(remote.color, true);
+        remote.humanoid.visible = remote.mode !== 'car';
+        scene.add(remote.humanoid);
+    }
+    remote.humanoid.visible = remote.mode === 'foot' || remote.mode === 'passenger';
     if (!Array.isArray(data.position) || data.position.length !== 3 || !Array.isArray(data.quaternion) || data.quaternion.length !== 4) return;
     const now = performance.now();
     const nextPosition = createVector(...data.position);
@@ -1389,6 +1507,12 @@ function updateMultiplayer(dt) {
     for (const remote of remotePlayers.values()) {
         remote.root.position.lerp(remote.position, Math.min(1, dt * 14));
         remote.root.quaternion.slerp(remote.quaternion, Math.min(1, dt * 14));
+        if (remote.humanoid) {
+            remote.humanoid.visible = remote.mode === 'foot' || remote.mode === 'passenger';
+            remote.humanoid.position.lerp(remote.root.position, Math.min(1, dt * 14));
+            remote.humanoid.quaternion.slerp(remote.quaternion, Math.min(1, dt * 14));
+            remote.root.visible = remote.mode === 'car';
+        }
     }
     const socket = multiplayer.socket;
     if (!multiplayer.connected || !socket || socket.readyState !== WebSocket.OPEN) return;
@@ -1531,6 +1655,13 @@ function connectMultiplayer() {
             addChatMessage({ text: (message.player?.username || 'A driver') + ' joined the room.' }, true);
         }
         if (message.type === 'player_pose') setRemotePlayer(message.player);
+        if (message.type === 'player_state') setRemotePlayer(message.player);
+        if (message.type === 'player_shot' && Array.isArray(message.origin) && Array.isArray(message.direction)) {
+            const origin = createVector(...message.origin), direction = createVector(...message.direction).normalize(), end = origin.clone().addScaledVector(direction, 180);
+            const geometry = new THREE_NS.BufferGeometry().setFromPoints([origin, end]);
+            const tracer = new THREE_NS.Line(geometry, new THREE_NS.LineBasicMaterial({ color: 0xffd36a, transparent: true, opacity: .75 }));
+            scene.add(tracer); setTimeout(() => { scene.remove(tracer); geometry.dispose(); tracer.material.dispose(); }, 90);
+        }
         if (message.type === 'player_impact' && message.target_id === multiplayer.playerId && Array.isArray(message.delta_velocity) && message.delta_velocity.length === 3 && message.delta_velocity.every(Number.isFinite)) {
             const deltaVelocity = createVector(...message.delta_velocity);
             const impactSpeed = Number.isFinite(message.impact_speed) ? message.impact_speed : deltaVelocity.length() / .625;
@@ -3091,6 +3222,8 @@ addEventListener('keydown', e => {
     }
     if (e.code === 'KeyR')
         respawn();
+    if (e.code === 'KeyE' && !e.repeat)
+        tryEnterVehicle();
     if (e.code === 'KeyT')
         respawn(0);
     if (e.code === 'KeyM')
@@ -3529,6 +3662,7 @@ renderer.domElement.addEventListener('pointerdown', e => {
         return;
     mouseLookActive = true;
     mouseLookHold = false;
+    if (playerMode.mode === 'foot') shootLocalGun();
     mouseReturnDelay = 0;
     mouseReturnProgress = 0;
     mouseLookPointerId = e.pointerId;
@@ -3758,8 +3892,26 @@ function renderFrame(dt) {
         if ((hudTick += dt) > .1) { hudTick = 0; updateHUD(); }
         if ((mmTick += dt) > .066) { mmTick = 0; drawMinimap(vp, Math.atan2(fw.x, fw.z)); }
     }
+    /* ---- foot / passenger follow camera ---- */
+    if (playerMode.mode === 'foot' || playerMode.mode === 'passenger') {
+        let focus = footState.p.clone();
+        if (playerMode.mode === 'passenger' && activeRideId) {
+            const remote = remotePlayers.get(activeRideId);
+            if (remote) focus = remote.root.position.clone().add(createVector(0, 1.05, 0));
+        } else {
+            footState.avatar.position.copy(footState.p);
+        }
+        const yaw = playerMode.mode === 'foot' ? footState.yaw : 0;
+        const forward = createVector(-Math.sin(yaw), 0, -Math.cos(yaw));
+        const destination = focus.clone().addScaledVector(forward, -7).add(createVector(0, 4.2, 0));
+        destination.y = Math.max(destination.y, getSurfaceHeight(destination.x, destination.z) + 1.2);
+        camera.position.lerp(destination, 1 - Math.exp(-8 * dt));
+        camera.lookAt(focus.clone().add(createVector(0, 1.2, 0)));
+        camera.fov += (62 - camera.fov) * (1 - Math.exp(-5 * dt));
+        camera.updateProjectionMatrix();
+    }
     /* ---- cinematic chase camera: smoothing happens in car-relative space, so there is no speed-dependent lag ---- */
-    if (!window.__freezeCam) {
+    if (!window.__freezeCam && playerMode.mode === 'car') {
     // Treat only true teleports as discontinuities. At 5,000+ km/h a normal frame can cover
     // many metres, and resetting the camera there would create visible tracking jitter.
     const teleportDistance = Math.max(6, spd * Math.max(dt, 1 / 120) * 4);
@@ -3918,12 +4070,26 @@ renderer.compileAsync(scene, camera).catch(() => {}).then(() => { loadScreen.com
     if (gameRunning) {
         updateWheelInput();
         simulationAccumulator += dt;
-        while (simulationAccumulator >= 1 / 120) {
-            prevP.copy(vehicleState.p);
-            prevQ.copy(vehicleState.q);
-            updatePhysics(1 / 120);
+        if (playerMode.mode === 'foot') {
+            updateOnFoot(dt);
             resolvePlayerCollisions();
-            simulationAccumulator -= 1 / 120;
+            simulationAccumulator = 0;
+        } else if (playerMode.mode === 'passenger' && activeRideId) {
+            const remote = remotePlayers.get(activeRideId);
+            if (remote) {
+                footState.p.copy(remote.root.position).add(createVector(0, 1.05, 0));
+                ensureLocalFootAvatar();
+                footState.avatar.position.copy(footState.p);
+            }
+            simulationAccumulator = 0;
+        } else {
+            while (simulationAccumulator >= 1 / 120) {
+                prevP.copy(vehicleState.p);
+                prevQ.copy(vehicleState.q);
+                updatePhysics(1 / 120);
+                resolvePlayerCollisions();
+                simulationAccumulator -= 1 / 120;
+            }
         }
     }
     renderFrame(dt);

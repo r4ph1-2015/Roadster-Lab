@@ -4,7 +4,11 @@ from urllib.parse import parse_qs, urlsplit
 from js import Date, WebSocketPair
 from workers import DurableObject, Response, WorkerEntrypoint
 
-from room_protocol import MAX_PLAYERS_PER_ROOM, PALETTE, clean_chat, clean_pose, clean_velocity, new_player_id, valid_room, valid_username, vehicle_collision_impulses
+from room_protocol import (
+    MAX_PLAYERS_PER_ROOM, PALETTE, clean_chat, clean_pose, clean_player_state,
+    clean_shot, clean_velocity, new_player_id, ray_hit_distance, valid_room,
+    valid_username, vehicle_collision_impulses,
+)
 
 
 class Default(WorkerEntrypoint):
@@ -51,7 +55,7 @@ class GameRoom(DurableObject):
 
     @staticmethod
     def _public_player(player):
-        return {key: player[key] for key in ("id", "username", "color", "position", "quaternion")}
+        return {key: player[key] for key in ("id", "username", "color", "position", "quaternion", "mode", "seat", "vehicle_id", "health")}
 
     def _broadcast(self, message, exclude_id=None):
         encoded = json.dumps(message, separators=(",", ":"))
@@ -89,8 +93,13 @@ class GameRoom(DurableObject):
             "position": [0.0, 0.0, -30.0],
             "quaternion": [0.0, 0.0, 0.0, 1.0],
             "velocity": [0.0, 0.0, 0.0],
+            "mode": "car",
+            "seat": 0,
+            "vehicle_id": None,
+            "health": 100.0,
             "last_pose_at": 0,
             "last_chat_at": 0,
+            "last_shot_at": 0,
             "collision_cooldowns": {},
         }
         server.serializeAttachment(json.dumps(player, separators=(",", ":")))
@@ -137,6 +146,39 @@ class GameRoom(DurableObject):
             self._broadcast({"type": "player_pose", "player": self._public_player(player)}, exclude_id=player["id"])
             self._resolve_vehicle_collisions(now)
             return
+        if data.get("type") == "state":
+            state = clean_player_state(data)
+            if not state:
+                return
+            player.update(state)
+            websocket.serializeAttachment(json.dumps(player, separators=(",", ":")))
+            self._broadcast({"type": "player_state", "player": self._public_player(player)})
+            return
+        if data.get("type") == "shot":
+            if now - player.get("last_shot_at", 0) < 180:
+                return
+            shot = clean_shot(data)
+            if not shot:
+                return
+            origin, direction = shot
+            player["last_shot_at"] = now
+            websocket.serializeAttachment(json.dumps(player, separators=(",", ":")))
+            self._broadcast({"type": "player_shot", "shooter_id": player["id"], "origin": origin, "direction": direction})
+            hit = None
+            hit_distance = 5001.0
+            for socket, target in self._socket_players():
+                if target["id"] == player["id"] or target.get("health", 100) <= 0:
+                    continue
+                distance = ray_hit_distance(origin, direction, target["position"])
+                if distance is not None and distance < hit_distance and distance <= 300:
+                    hit = (socket, target)
+                    hit_distance = distance
+            if hit:
+                socket, target = hit
+                target["health"] = max(0.0, target.get("health", 100) - 34.0)
+                socket.serializeAttachment(json.dumps(target, separators=(",", ":")))
+                self._broadcast({"type": "player_hit", "target_id": target["id"], "shooter_id": player["id"], "health": target["health"]})
+            return
         if data.get("type") == "chat":
             text = clean_chat(data.get("text"))
             if not text or now - player.get("last_chat_at", 0) < 500:
@@ -144,6 +186,7 @@ class GameRoom(DurableObject):
             player["last_chat_at"] = now
             websocket.serializeAttachment(json.dumps(player, separators=(",", ":")))
             self._broadcast({"type": "chat", "message": {"id": player["id"], "username": player["username"], "text": text}})
+            return
 
     def _resolve_vehicle_collisions(self, now):
         players = self._socket_players()
