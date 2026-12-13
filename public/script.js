@@ -1243,25 +1243,46 @@ const knownRemotePlayers = new Set();
 const MULTIPLAYER_SERVER = 'https://roadstersim.pixelated.website';
 const multiplayer = { socket: null, connected: false, room: '', playerId: '', lastPoseSent: 0, selectedPlayerId: '' };
 const playerMode = { mode: 'car', seat: 0, vehicleId: null, health: 100 };
-const footState = { p: createVector(3, 0, -30), v: createVector(), yaw: 0, gunCooldown: 0, avatar: null, gun: null };
+const footState = {
+    p: createVector(3, 0, -30), v: createVector(), yaw: 0, gunCooldown: 0,
+    avatar: null, gun: null, verticalVelocity: 0, grounded: true, crouching: false,
+    ammo: 30, reserve: 120, reloading: 0, firing: false, walkCycle: 0
+};
 let activeRideId = null;
 
 function makeHumanoid(color = '#e85d4a', armed = false) {
     const root = new THREE_NS.Group();
-    const suit = new THREE_NS.MeshStandardMaterial({ color: new THREE_NS.Color(color), roughness: .55, metalness: .12 });
-    const skin = new THREE_NS.MeshStandardMaterial({ color: 0xd5aa82, roughness: .7 });
-    const torso = new THREE_NS.Mesh(new THREE_NS.CapsuleGeometry(.34, .75, 5, 10), suit); torso.position.y = 1.15; root.add(torso);
-    const head = new THREE_NS.Mesh(new THREE_NS.SphereGeometry(.28, 12, 8), skin); head.position.y = 1.95; root.add(head);
-    for (const x of [-.38, .38]) {
-        const leg = new THREE_NS.Mesh(new THREE_NS.CapsuleGeometry(.12, .55, 4, 8), suit); leg.position.set(x, .42, 0); root.add(leg);
+    const suit = new THREE_NS.MeshStandardMaterial({ color: new THREE_NS.Color(color), roughness: .38, metalness: .18 });
+    const dark = new THREE_NS.MeshStandardMaterial({ color: 0x111922, roughness: .5, metalness: .35 });
+    const skin = new THREE_NS.MeshStandardMaterial({ color: 0xd4a47c, roughness: .72 });
+    const visor = new THREE_NS.MeshStandardMaterial({ color: 0x75caff, roughness: .12, metalness: .55, emissive: 0x123044, emissiveIntensity: .35 });
+
+    const pelvis = new THREE_NS.Mesh(new THREE_NS.BoxGeometry(.58, .35, .36), dark); pelvis.position.y = .68; root.add(pelvis);
+    const torso = new THREE_NS.Mesh(new THREE_NS.CapsuleGeometry(.38, .72, 6, 12), suit); torso.position.y = 1.28; root.add(torso);
+    const vest = new THREE_NS.Mesh(new THREE_NS.BoxGeometry(.62, .62, .28), dark); vest.position.set(0, 1.32, -.22); root.add(vest);
+    const head = new THREE_NS.Mesh(new THREE_NS.SphereGeometry(.27, 16, 10), skin); head.position.y = 2.02; root.add(head);
+    const helmet = new THREE_NS.Mesh(new THREE_NS.SphereGeometry(.31, 16, 10, 0, Math.PI * 2, 0, Math.PI * .58), dark); helmet.position.y = 2.08; root.add(helmet);
+    const faceShield = new THREE_NS.Mesh(new THREE_NS.BoxGeometry(.38, .16, .08), visor); faceShield.position.set(0, 1.98, -.25); root.add(faceShield);
+
+    root.userData.limbs = [];
+    for (const side of [-1, 1]) {
+        const arm = new THREE_NS.Group(); arm.position.set(side * .48, 1.55, 0);
+        const upper = new THREE_NS.Mesh(new THREE_NS.CapsuleGeometry(.105, .46, 4, 8), suit); upper.position.y = -.25; arm.add(upper);
+        const forearm = new THREE_NS.Mesh(new THREE_NS.CapsuleGeometry(.09, .38, 4, 8), dark); forearm.position.set(0, -.72, -.08); arm.add(forearm);
+        arm.rotation.x = .15 * side; arm.rotation.z = side * -.08;
+        root.add(arm); root.userData.limbs.push(arm);
+        const leg = new THREE_NS.Mesh(new THREE_NS.CapsuleGeometry(.135, .62, 5, 8), suit); leg.position.set(side * .25, .43, 0); root.add(leg); root.userData.limbs.push(leg);
     }
     if (armed) {
         const gun = new THREE_NS.Group();
-        const metal = new THREE_NS.MeshStandardMaterial({ color: 0x26313b, roughness: .28, metalness: .9 });
-        const barrel = new THREE_NS.Mesh(new THREE_NS.BoxGeometry(.10, .10, .72), metal); barrel.position.set(.48, 1.22, -.18); gun.add(barrel);
-        const grip = new THREE_NS.Mesh(new THREE_NS.BoxGeometry(.10, .28, .12), metal); grip.position.set(.48, 1.02, -.02); gun.add(grip); root.add(gun); root.userData.gun = gun;
+        const metal = new THREE_NS.MeshStandardMaterial({ color: 0x26313b, roughness: .22, metalness: .92 });
+        const rail = new THREE_NS.Mesh(new THREE_NS.BoxGeometry(.13, .14, .92), metal); rail.position.set(.48, 1.28, -.42); gun.add(rail);
+        const barrel = new THREE_NS.Mesh(new THREE_NS.CylinderGeometry(.045, .055, .62, 10), metal); barrel.rotation.x = Math.PI / 2; barrel.position.set(.48, 1.29, -.98); gun.add(barrel);
+        const magazine = new THREE_NS.Mesh(new THREE_NS.BoxGeometry(.16, .32, .18), dark); magazine.position.set(.48, 1.02, -.34); gun.add(magazine);
+        root.add(gun); root.userData.gun = gun;
     }
     root.scale.setScalar(.82);
+    root.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
     return root;
 }
 
@@ -1272,6 +1293,15 @@ function ensureLocalFootAvatar() {
     scene.add(footState.avatar);
 }
 ensureLocalFootAvatar();
+
+function updateCombatHUD() {
+    const hud = getElement('combat-hud');
+    if (!hud) return;
+    hud.hidden = playerMode.mode !== 'foot';
+    getElement('combat-health').textContent = String(Math.max(0, Math.round(playerMode.health)));
+    getElement('combat-ammo').textContent = `${footState.ammo} / ${footState.reserve}`;
+    getElement('combat-state').textContent = footState.reloading > 0 ? 'RELOADING' : (footState.crouching ? 'CROUCHING' : (footState.grounded ? 'ON FOOT' : 'AIRBORNE'));
+}
 
 function sendLocalPlayerState(extra = {}) {
     if (!multiplayer.connected || !multiplayer.socket || multiplayer.socket.readyState !== WebSocket.OPEN) return;
@@ -1321,34 +1351,80 @@ function tryEnterVehicle() {
 }
 
 function updateOnFoot(h) {
-    ensureLocalFootAvatar(); footState.gunCooldown = Math.max(0, footState.gunCooldown - h);
+    ensureLocalFootAvatar();
+    footState.gunCooldown = Math.max(0, footState.gunCooldown - h);
+    if (footState.reloading > 0) {
+        footState.reloading -= h;
+        if (footState.reloading <= 0) {
+            footState.reloading = 0;
+            const needed = 30 - footState.ammo;
+            const loaded = Math.min(needed, footState.reserve);
+            footState.ammo += loaded; footState.reserve -= loaded;
+            showToast(`RELOADED · ${footState.ammo}/30`);
+        }
+    }
+    if (footState.firing) shootLocalGun();
+
     const forward = (inputKeys.W ? 1 : 0) - (inputKeys.S ? 1 : 0);
     const strafe = (inputKeys.D ? 1 : 0) - (inputKeys.A ? 1 : 0);
-    const sprint = inputKeys.Shift ? 1.55 : 1;
-    if (Math.abs(forward) + Math.abs(strafe) > 0) {
-        const yaw = typeof cameraState !== 'undefined' ? cameraState.yaw : footState.yaw;
-        const fx = -Math.sin(yaw), fz = -Math.cos(yaw), rx = -fz, rz = fx;
-        footState.v.x = (fx * forward + rx * strafe) * 7.5 * sprint;
-        footState.v.z = (fz * forward + rz * strafe) * 7.5 * sprint;
-        footState.yaw = Math.atan2(footState.v.x, footState.v.z);
-    } else { footState.v.x *= Math.exp(-h * 10); footState.v.z *= Math.exp(-h * 10); }
+    const crouch = inputKeys.Control || footState.crouching;
+    const sprint = inputKeys.Shift && !crouch && forward > 0 && footState.grounded ? 1.58 : 1;
+    const speed = crouch ? 3.2 : (sprint > 1 ? 10.5 : 6.8);
+    const cameraYaw = footState.yaw;
+    const desired = createVector();
+    if (forward || strafe) {
+        const fx = -Math.sin(cameraYaw), fz = -Math.cos(cameraYaw);
+        const rx = -fz, rz = fx;
+        desired.set(fx * forward + rx * strafe, 0, fz * forward + rz * strafe).normalize().multiplyScalar(speed);
+        footState.yaw = Math.atan2(desired.x, desired.z);
+    }
+    const response = 1 - Math.exp(-h * (desired.length() > 0 ? 13 : 10));
+    footState.v.lerp(desired, response);
     footState.p.addScaledVector(footState.v, h);
+
     footState.p.x = clamp(footState.p.x, -5000, 5000); footState.p.z = clamp(footState.p.z, -5000, 5000);
-    const ground = getSurfaceHeight(footState.p.x, footState.p.z) + 1.05;
-    footState.p.y = Math.max(ground, footState.p.y);
-    footState.avatar.position.copy(footState.p); footState.avatar.rotation.y = footState.yaw;
+    const ground = getSurfaceHeight(footState.p.x, footState.p.z) + (crouch ? .72 : 1.05);
+    footState.verticalVelocity -= 21 * h;
+    footState.p.y += footState.verticalVelocity * h;
+    if (footState.p.y <= ground) { footState.p.y = ground; footState.verticalVelocity = 0; footState.grounded = true; }
+    else footState.grounded = false;
+
+    footState.walkCycle += footState.v.length() * h * .9;
+    footState.avatar.position.copy(footState.p);
+    footState.avatar.rotation.y = footState.yaw;
+    footState.avatar.scale.y = crouch ? .68 : 1;
+    const limbs = footState.avatar.userData.limbs || [];
+    limbs.forEach((limb, i) => {
+        if (i >= 2) limb.rotation.x = Math.sin(footState.walkCycle + (i % 2 ? 0 : Math.PI)) * .48 * clamp(footState.v.length() / 7, 0, 1);
+    });
+}
+
+function reloadGun() {
+    if (footState.reloading > 0 || footState.ammo >= 30 || footState.reserve <= 0) return;
+    footState.reloading = 1.45;
+    showToast('RELOADING…');
 }
 
 function shootLocalGun() {
-    if (playerMode.mode !== 'foot' || footState.gunCooldown > 0) return;
-    footState.gunCooldown = .18;
+    if (playerMode.mode !== 'foot' || footState.gunCooldown > 0 || footState.reloading > 0) return;
+    if (footState.ammo <= 0) { reloadGun(); return; }
+    footState.ammo--;
+    footState.gunCooldown = .09;
     const origin = footState.p.clone().add(createVector(0, 1.45, 0));
     const direction = camera.getWorldDirection(new THREE_NS.Vector3()).normalize();
+    direction.x += (Math.random() - .5) * .012;
+    direction.y += (Math.random() - .5) * .012;
+    direction.z += (Math.random() - .5) * .012;
+    direction.normalize();
     if (multiplayer.connected && multiplayer.socket?.readyState === WebSocket.OPEN) multiplayer.socket.send(JSON.stringify({ type: 'shot', origin: origin.toArray(), direction: direction.toArray() }));
+
     const end = origin.clone().addScaledVector(direction, 180);
     const geometry = new THREE_NS.BufferGeometry().setFromPoints([origin, end]);
-    const tracer = new THREE_NS.Line(geometry, new THREE_NS.LineBasicMaterial({ color: 0xffd36a, transparent: true, opacity: .9 }));
-    scene.add(tracer); setTimeout(() => { scene.remove(tracer); geometry.dispose(); tracer.material.dispose(); }, 55);
+    const tracer = new THREE_NS.Line(geometry, new THREE_NS.LineBasicMaterial({ color: 0xffcc66, transparent: true, opacity: 1 }));
+    scene.add(tracer); setTimeout(() => { scene.remove(tracer); geometry.dispose(); tracer.material.dispose(); }, 70);
+    blip(210, .025, 'square', .025, .55);
+    footState.avatar?.userData.gun?.rotation.x && (footState.avatar.userData.gun.rotation.x = -.08);
+    updateCombatHUD();
 }
 
 const chatPanel = getElement('chat-panel');
@@ -1656,6 +1732,19 @@ function connectMultiplayer() {
         }
         if (message.type === 'player_pose') setRemotePlayer(message.player);
         if (message.type === 'player_state') setRemotePlayer(message.player);
+        if (message.type === 'player_hit' && message.target_id === multiplayer.playerId) {
+            playerMode.health = Math.max(0, Number(message.health) || 0);
+            updateCombatHUD();
+            if (playerMode.health <= 0) {
+                showToast('YOU WERE ELIMINATED · RESPAWNING');
+                playerMode.health = 100;
+                footState.ammo = 30; footState.reserve = 120;
+                if (playerMode.mode !== 'foot') exitCurrentVehicle();
+                footState.p.set(3, getSurfaceHeight(3, -30) + 1.05, -30);
+                footState.v.set(0, 0, 0);
+                sendLocalPlayerState(); updateCombatHUD();
+            }
+        }
         if (message.type === 'player_shot' && Array.isArray(message.origin) && Array.isArray(message.direction)) {
             const origin = createVector(...message.origin), direction = createVector(...message.direction).normalize(), end = origin.clone().addScaledVector(direction, 180);
             const geometry = new THREE_NS.BufferGeometry().setFromPoints([origin, end]);
@@ -3220,10 +3309,23 @@ addEventListener('keydown', e => {
         inputKeys[KM[e.code]] = 1;
         e.preventDefault();
     }
-    if (e.code === 'KeyR')
-        respawn();
+    if (e.code === 'KeyR') {
+        if (playerMode.mode === 'foot') reloadGun();
+        else respawn();
+    }
     if (e.code === 'KeyE' && !e.repeat)
         tryEnterVehicle();
+    if (e.code === 'ControlLeft' || e.code === 'ControlRight') {
+        footState.crouching = true;
+    }
+    if (e.code === 'KeyC' && playerMode.mode === 'foot' && !e.repeat) {
+        footState.crouching = !footState.crouching;
+    }
+    if (e.code === 'Space' && playerMode.mode === 'foot' && !e.repeat && footState.grounded) {
+        footState.verticalVelocity = 8.2;
+        footState.grounded = false;
+        e.preventDefault();
+    }
     if (e.code === 'KeyT')
         respawn(0);
     if (e.code === 'KeyM')
@@ -3245,6 +3347,7 @@ addEventListener('keydown', e => {
 addEventListener('keyup', e => {
     if (KM[e.code])
         inputKeys[KM[e.code]] = 0;
+    if (e.code === 'ControlLeft' || e.code === 'ControlRight') footState.crouching = false;
 });
 addEventListener('blur', () => {
     for (const x in inputKeys)
@@ -3625,6 +3728,24 @@ document.querySelectorAll('[data-hold-key]').forEach(button => {
 getElement('mobile-grip').addEventListener('click', toggleWallGrip);
 getElement('mobile-mode').addEventListener('click', () => setThrusterMode(1));
 getElement('mobile-reset').addEventListener('click', () => respawn());
+getElement('mobile-enter').addEventListener('click', () => { if (gameRunning) tryEnterVehicle(); });
+getElement('mobile-jump').addEventListener('click', () => {
+    if (gameRunning && playerMode.mode === 'foot' && footState.grounded) {
+        footState.verticalVelocity = 8.2; footState.grounded = false;
+    }
+});
+const mobileFire = getElement('mobile-fire');
+function stopMobileFire() { footState.firing = false; mobileFire.classList.remove('pressed'); }
+mobileFire.addEventListener('pointerdown', e => {
+    if (!gameRunning) return;
+    footState.firing = playerMode.mode === 'foot';
+    mobileFire.setPointerCapture?.(e.pointerId);
+    mobileFire.classList.add('pressed'); e.preventPreventDefault?.();
+});
+mobileFire.addEventListener('pointerup', stopMobileFire);
+mobileFire.addEventListener('pointercancel', stopMobileFire);
+mobileFire.addEventListener('lostpointercapture', stopMobileFire);
+mobileFire.addEventListener('contextmenu', e => e.preventDefault());
 addEventListener('blur', () => {
     resetJoystick();
     document.querySelectorAll('[data-hold-key]').forEach(button => {
@@ -3662,7 +3783,10 @@ renderer.domElement.addEventListener('pointerdown', e => {
         return;
     mouseLookActive = true;
     mouseLookHold = false;
-    if (playerMode.mode === 'foot') shootLocalGun();
+    if (playerMode.mode === 'foot') {
+        footState.firing = true;
+        shootLocalGun();
+    }
     mouseReturnDelay = 0;
     mouseReturnProgress = 0;
     mouseLookPointerId = e.pointerId;
@@ -3697,6 +3821,7 @@ function stopMouseLook(e) {
     if (e && mouseLookPointerId !== null && e.pointerId !== undefined && e.pointerId !== mouseLookPointerId)
         return;
     const pointerId = mouseLookPointerId;
+    footState.firing = false;
     mouseLookActive = false;
     mouseLookHold = true;
     mouseReturnDelay = MOUSE_RETURN_DELAY;
@@ -4092,6 +4217,7 @@ renderer.compileAsync(scene, camera).catch(() => {}).then(() => { loadScreen.com
             }
         }
     }
+    updateCombatHUD();
     renderFrame(dt);
     if (composer) {
         fxPass.uniforms.time.value = (t * .001) % 100;

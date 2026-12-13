@@ -110,6 +110,11 @@
    </div>
   </aside>
   <canvas id="minimap" width="220" height="220"></canvas>
+  <div id="combat-hud" hidden>
+   <div><small>HEALTH</small><b id="combat-health">100</b></div>
+   <div><small>AMMO</small><b id="combat-ammo">30 / 120</b></div>
+   <div id="combat-state">ON FOOT</div>
+  </div>
   <div id="pops" class="hud"></div>
   <div class="hud" id="toast">
   </div>
@@ -152,6 +157,17 @@
      </button>
      <button aria-label="Yaw right" class="touch-action" data-hold-key="E" type="button">
       YAW ▶
+     </button>
+    </div>
+    <div class="action-row utility-row">
+     <button class="touch-action utility" id="mobile-fire" type="button">
+      FIRE
+     </button>
+     <button class="touch-action utility" id="mobile-enter" type="button">
+      E / EXIT
+     </button>
+     <button class="touch-action utility" id="mobile-jump" type="button">
+      JUMP
      </button>
     </div>
     <div class="action-row utility-row">
@@ -345,6 +361,10 @@
       menu
      </span>
      <span><kbd>Enter</kbd> room chat &middot; <kbd>Esc</kbd> close chat</span>
+     <b>On-foot controls</b>
+     <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk &middot; <kbd>Shift</kbd> sprint &middot; <kbd>Space</kbd> jump</span>
+     <span><kbd>C</kbd> or <kbd>Ctrl</kbd> crouch &middot; <kbd>E</kbd> enter / exit vehicles &middot; <kbd>R</kbd> reload</span>
+     <span><b>Left mouse</b> aim and hold to fire &middot; mouse wheel zoom &middot; drag the scene to aim</span>
     </div>
    </div>
   </aside>

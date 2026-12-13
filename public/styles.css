@@ -727,6 +727,19 @@ button.on {
     padding: 5px 9px;
 }
 
+#combat-hud {
+    position:absolute; z-index:19; left:16px; bottom:calc(16px + env(safe-area-inset-bottom,0px));
+    min-width:210px; display:grid; grid-template-columns:1fr 1fr; gap:8px 14px;
+    padding:10px 12px; border:1px solid rgba(177,196,224,.22); border-radius:12px;
+    background:linear-gradient(145deg,rgba(14,19,29,.88),rgba(5,8,14,.82)); backdrop-filter:blur(12px);
+    color:#edf5ff; pointer-events:none; font-size:12px;
+}
+#combat-hud[hidden]{display:none}
+#combat-hud div{display:flex;flex-direction:column}
+#combat-hud small{color:#93a5bd;font-size:9px;letter-spacing:.12em}
+#combat-hud b{font-size:18px;font-variant-numeric:tabular-nums}
+#combat-state{grid-column:1/-1;color:#9edfff;text-align:right}
+
 #details-stats {
     margin-bottom: 12px;
     padding: 10px 11px;
